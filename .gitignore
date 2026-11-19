@@ -1,0 +1,16 @@
+# Agent context
+.prog8-reference/
+# Skill links created by setup.py
+.claude/skills/asm6502-coder
+.claude/skills/m68k-coder
+.claude/skills/prog8-coder
+# build artifacts
+build/
+# Ctags files
+tags
+# libdump output should be ignored anywhere we see it.
+prog8lib-*/
+# agent related
+.claude/settings.local.json
+# upstream docs
+uci_docs/
