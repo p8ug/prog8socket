@@ -17,6 +17,9 @@
 ;
 ;   init() -> bool                          find / load the network hardware
 ;   create(type) -> fd                      SOCK_STREAM (tcp) or SOCK_DGRAM (udp)
+;   bind(fd, port) -> bool                  udp: use this local port (before connect;
+;                                           0 = any). The port connect() got is
+;                                           in sock_port[fd] afterwards
 ;   connect(fd, host, port) -> bool         host: name or dotted ip string
 ;   send(fd, buf, size) -> uword            sends up to MAX_SEND bytes, returns count
 ;   recv(fd, buf, size) -> uword            never waits:
@@ -44,7 +47,7 @@
 ;
 ; Drivers must define, in their 'socket' block:
 ;   str driver_name, const uword MAX_SEND, const uword MAX_RECV and the
-;   subroutines init, connect, send, recv, close, listen, accept,
+;   subroutines init, bind, connect, send, recv, close, listen, accept,
 ;   local_ip, driver_info, driver_status and driver_stats.
 ;
 
@@ -101,6 +104,7 @@ socket {
     ubyte[MAX_SOCKETS] sock_state
     ubyte[MAX_SOCKETS] sock_type
     ubyte[MAX_SOCKETS] sock_handle      ; the driver's own socket number
+    uword[MAX_SOCKETS] sock_port        ; local port: asked by bind(), then as bound
 
     ; jiffies the waiting helpers wait without progress
     uword timeout = 5 * 60
@@ -121,6 +125,7 @@ socket {
                 sock_state[fd] = STATE_CREATED
                 sock_type[fd] = socktype
                 sock_handle[fd] = $ff
+                sock_port[fd] = 0
                 errno = EOK
                 return fd
             }

@@ -9,7 +9,9 @@
 # 0 (all passed), 1 (failures) or 2 (no report in time).
 #
 # Environment: TIMEOUT (seconds, default 300), LOG (server log file),
-# C64U_DEVICE (c64u device name), PORT (default 6464).
+# C64U_DEVICE (c64u device name), PORT (default 6464), C64U_HOST (Ultimate
+# host name or address: upload with curl to its REST API instead of using
+# the c64u tool, which needs a GUI session on macOS).
 #
 PRG=${1:-build/nettestc64.prg}
 LOG=${LOG:-build/nettest.log}
@@ -28,7 +30,12 @@ if ! kill -0 $SRV 2>/dev/null; then
     exit 2
 fi
 echo "server log: $LOG"
-if ! c64u runners run-prg-upload "$PRG"; then
+if [ -n "$C64U_HOST" ]; then
+    upload() { curl -sSf -m 30 -X POST --data-binary @"$PRG" "http://$C64U_HOST/v1/runners:run_prg"; }
+else
+    upload() { c64u ${C64U_DEVICE:+--device "$C64U_DEVICE"} runners run-prg-upload "$PRG"; }
+fi
+if ! upload; then
     kill $SRV 2>/dev/null
     exit 2
 fi

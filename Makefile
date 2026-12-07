@@ -48,14 +48,14 @@ SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2
 PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
-PROGSC64  = build/mainc64.prg build/nkc64.prg build/nettestc64.prg
-PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg
+PROGSC64  = build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg
+PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/lib.p8
-SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/netdrv_uci.p8 src/c64/net_platform.p8 src/c64/nk_platform.p8 $(CONFIG)
-SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/netdrv_calypso.p8 src/cx16/net_platform.p8 src/cx16/nk_platform.p8 $(CONFIG)
+SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/netdrv_uci.p8 src/c64/net_platform.p8 src/c64/nk_platform.p8 src/c64/clock_platform.p8 $(CONFIG)
+SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/netdrv_calypso.p8 src/cx16/net_platform.p8 src/cx16/nk_platform.p8 src/cx16/clock_platform.p8 $(CONFIG)
 
-.PHONY: all build check nettest run-nettest push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-ntp push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -76,7 +76,7 @@ build/%cx16.prg: src/%.p8 $(SRCSCX16) | build
 
 # syntax / semantic check of every program with both compilers
 check: $(CONFIG)
-	@for p in main nk nettest; do \
+	@for p in main nk nettest ntp; do \
 		for t in c64 cx16; do \
 			echo "check $$p ($$t)"; \
 			$(PCC) -check -srcdirs build/gen:src:src/$$t -target $$t src/$$p.p8 || exit 1; \
@@ -100,6 +100,7 @@ disk: $(PROGSC64)
 	c1541 -attach $(DISK) -write build/mainc64.prg main,p > /dev/null
 	c1541 -attach $(DISK) -write build/nkc64.prg nk,p > /dev/null
 	c1541 -attach $(DISK) -write build/nettestc64.prg nettest,p > /dev/null
+	c1541 -attach $(DISK) -write build/ntpc64.prg ntp,p > /dev/null
 
 emu:
 	$(EMU)
@@ -109,6 +110,17 @@ emu-nk:	build/nkc64.prg
 
 emu128:
 	$(EMU128)
+
+# run the ntp client on the C64 Ultimate and show its screen
+# (C64U_HOST=address uses the REST API instead of the c64u tool)
+run-ntp: build/ntpc64.prg
+	@if [ -n "$$C64U_HOST" ]; then \
+		curl -sSf -m 30 -X POST --data-binary @build/ntpc64.prg "http://$$C64U_HOST/v1/runners:run_prg" > /dev/null; \
+	else \
+		c64u runners run-prg-upload build/ntpc64.prg; \
+	fi
+	@sleep 8
+	@python3 tools/c64screen.py
 
 push-to-c64u:   clean build/mainc64.prg
 	c64u runners run-prg-upload build/mainc64.prg

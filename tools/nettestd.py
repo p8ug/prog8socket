@@ -25,7 +25,19 @@ TCP commands (port PORT, default 6464):
   CONNECTBACK <port>    -> "OK CONNECTBACK", then connects to the client's address
                            on <port>, sends "HELLO FROM SERVER\\n" and echoes.
 
-UDP (same port number): every datagram is echoed back to its sender.
+UDP (same port number): every datagram is echoed back to its sender, except
+datagrams that start with "U:", which are commands (ASCII, fields separated
+by spaces; nothing is echoed):
+
+  U:SEND <count> <size> [ms]  -> count datagrams of size bytes; datagram i holds
+                                 pattern bytes starting at stream offset i, so its
+                                 first byte is i % 251.  ms pause between them.
+  U:WHO                       -> "PORT <p>": the source port the datagram came from
+  U:OTHER <size>              -> a size byte datagram starting "WRONGPORT" sent from
+                                 a different local port, then 300 ms later one
+                                 starting "RIGHTPORT" from the normal port
+  U:TO <port> <size> [ms]     -> after ms (default 300) a size byte pattern datagram
+                                 from the normal port to the sender's address on <port>
 
 Pattern bytes: byte k of a stream is k % 251.  The prime modulus makes a
 dropped, doubled or shifted byte show up even across 256 byte boundaries.
@@ -279,10 +291,70 @@ class UdpEcho(asyncio.DatagramProtocol):
     def connection_made(self, transport):
         self.transport = transport
 
+    def log(self, msg):
+        self.server.log(0, "udp " + msg)
+
     def datagram_received(self, data, addr):
-        self.server.log(0, f"udp {len(data)} bytes from {addr[0]}:{addr[1]}, echoing")
+        if data.startswith(b"U:"):
+            text = data[2:].decode("latin-1", "replace").strip("\x00\r\n ")
+            self.log(f"<- {text!r} from {addr[0]}:{addr[1]}")
+            try:
+                self.command(text.split(), addr)
+            except (ValueError, IndexError) as e:
+                self.log(f"bad command: {e!r}")
+                self.transport.sendto(b"ERR " + text.encode("latin-1"), addr)
+            return
+        self.log(f"{len(data)} bytes from {addr[0]}:{addr[1]}, echoing")
         self.server.dump(0, "udp", data)
         self.transport.sendto(data, addr)
+
+    def command(self, parts, addr):
+        cmd = parts[0].upper()
+        if cmd == "SEND":
+            count, size = int(parts[1]), int(parts[2])
+            gap = int(parts[3]) if len(parts) > 3 else 0
+            asyncio.ensure_future(self.send_burst(addr, count, size, gap))
+        elif cmd == "WHO":
+            self.transport.sendto(f"PORT {addr[1]}".encode(), addr)
+        elif cmd == "OTHER":
+            size = int(parts[1])
+            asyncio.ensure_future(self.other_port(addr, size))
+        elif cmd == "TO":
+            port, size = int(parts[1]), int(parts[2])
+            delay = int(parts[3]) if len(parts) > 3 else 300
+            asyncio.ensure_future(self.send_to(addr[0], port, size, delay))
+        else:
+            self.transport.sendto(b"ERR unknown " + cmd.encode(), addr)
+
+    @staticmethod
+    def padded(text: bytes, size: int) -> bytes:
+        return (text + b"." * size)[:max(size, len(text))]
+
+    async def send_burst(self, addr, count, size, gap):
+        t0 = time.monotonic()
+        for i in range(count):
+            self.transport.sendto(pattern(i, size), addr)
+            if gap:
+                await asyncio.sleep(gap / 1000)
+            elif i % 8 == 7:
+                await asyncio.sleep(0)
+        self.log(f"sent {count} x {size} bytes in {time.monotonic() - t0:.2f}s")
+
+    async def other_port(self, addr, size):
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            s.bind(("", 0))
+            self.log(f"WRONGPORT from port {s.getsockname()[1]}")
+            s.sendto(self.padded(b"WRONGPORT", size), addr)
+        finally:
+            s.close()
+        await asyncio.sleep(0.3)
+        self.transport.sendto(self.padded(b"RIGHTPORT", size), addr)
+
+    async def send_to(self, host, port, size, delay):
+        await asyncio.sleep(delay / 1000)
+        self.log(f"-> {size} bytes to {host}:{port}")
+        self.transport.sendto(pattern(0, size), (host, port))
 
 
 async def main():

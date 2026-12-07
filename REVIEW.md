@@ -285,3 +285,28 @@ At 20 MHz (turbo on): about 85 KB/s down, 178 KB/s up, 47 KB/s bidirectional.
   follows Data More blocks).
 - Bidirectional speed is limited by the 40 ms empty reads. A UDP or receive
   side benchmark with fewer empty polls would show the remaining headroom.
+
+## UDP tests, bind() and NTP (2026-12-07)
+
+New: `socket.bind(fd, port)` (UDP local port, via OPEN_UDP_LOCAL `$0a`;
+EOPNOTSUPP on Calypso and on firmware without the command) and
+`socket.sock_port[]`; `src/ntp.p8` (SNTP client) with `clock_platform.p8`
+for c64/c128 (TI$ + CIA 1 TOD) and cx16 (RTC); nettestd UDP commands
+`U:SEND`, `U:WHO`, `U:OTHER`, `U:TO`.
+
+UDP behaviour of C64U firmware 1.2.1 (all tests pass at 1 and 20 MHz):
+
+| Test | Result |
+|------|--------|
+| boundaries | 3 queued datagrams come out as 3 reads |
+| truncation | 1400 byte datagram: 892 bytes with status `04,DATAGRAM TRUNCATED` (EMSGSIZE), the rest is dropped, socket keeps working |
+| wrong port | a datagram from another source port is filtered out |
+| closed port | no error reported: recv just times out, the next send works |
+| multi 3 | three UDP sockets, each gets its own echo |
+| local port | `21,UNKNOWN COMMAND`: OPEN_UDP_LOCAL not in 1.2.1 (skip) |
+| burst 64 x 512, 10 ms apart | 20 MHz: 64/64; 1 MHz: 22/64 (the test's per byte pattern check is the bottleneck) |
+| flood 64 x 512, no gap | 20 MHz: 26/64; 1 MHz: 10/64, never corrupt |
+
+The `c64u` CLI panics (ebiten GUI init) when the Mac has no GUI session,
+e.g. over ssh.  `C64U_HOST=<address>` makes `run-nettest`, `run-ntp` and
+`tools/c64screen.py` use the Ultimate's REST API with curl instead.

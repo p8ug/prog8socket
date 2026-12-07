@@ -92,6 +92,14 @@ main {
         run("reuse 20", t_reuse())
         run("peer reset", t_reset())
         run("udp echo", t_udp())
+        run("udp boundaries", t_udp_bounds())
+        run("udp truncation", t_udp_trunc())
+        run("udp wrong port", t_udp_wrongport())
+        run("udp closed port", t_udp_closed())
+        run("udp multi 3", t_udp_multi())
+        run("udp local port", t_udp_local())
+        run("udp burst", t_udp_burst(10))
+        run("udp flood", t_udp_burst(0))
         run("bidir 8k", t_bidir(8192))
         run("listen", t_listen())
         run("bench down 32k", t_source(32768, false))
@@ -850,6 +858,361 @@ main {
             detn(chk_errors)
             return FAIL
         }
+        return PASS
+    }
+
+    ; ------------------------------------------------------------------
+    ; udp tests (server commands are datagrams starting "U:")
+    ; ------------------------------------------------------------------
+
+    ; a UDP socket to the server, on local port lport (0 = any)
+    sub udp_open(uword host, uword lport) -> ubyte {
+        ubyte fd = socket.create(socket.SOCK_DGRAM)
+        if fd == socket.INVALID_SOCKET {
+            det("create: ")
+            det_errno()
+            return fd
+        }
+        if lport != 0 and not socket.bind(fd, lport) {
+            det("bind: ")
+            det_errno()
+            void socket.close(fd)
+            return socket.INVALID_SOCKET
+        }
+        if not socket.connect(fd, host, cfg.port) {
+            det("connect: ")
+            det_errno()
+            ubyte err = socket.errno
+            void socket.close(fd)
+            socket.errno = err          ; keep the reason for the caller
+            return socket.INVALID_SOCKET
+        }
+        return fd
+    }
+
+    ; send an ascii command datagram: cmd (iso text) and up to two numbers
+    ; ($ffff = leave out)
+    sub udp_cmd(ubyte fd, uword cmd, uword n1, uword n2, uword n3) -> bool {
+        void strings.copy(cmd, msg)
+        if n1 != $ffff {
+            void strings.append(msg, iso:" ")
+            void strings.append(msg, conv.str_uw(n1))
+        }
+        if n2 != $ffff {
+            void strings.append(msg, iso:" ")
+            void strings.append(msg, conv.str_uw(n2))
+        }
+        if n3 != $ffff {
+            void strings.append(msg, iso:" ")
+            void strings.append(msg, conv.str_uw(n3))
+        }
+        ubyte n = strings.length(msg)
+        if socket.send(fd, msg, n) != n {
+            det("send cmd: ")
+            det_errno()
+            return false
+        }
+        return true
+    }
+
+    ; recv, waiting up to jiffies for a datagram
+    sub udp_wait(ubyte fd, uword buf, uword jiffies) -> uword {
+        uword t0 = cbm.RDTIM16()
+        repeat {
+            uword n = socket.recv(fd, buf, socket.MAX_RECV)
+            if n != socket.SOCKET_ERROR or socket.errno != socket.EWOULDBLOCK
+                return n
+            if cbm.RDTIM16() - t0 >= jiffies {
+                socket.errno = socket.ETIMEDOUT
+                return socket.SOCKET_ERROR
+            }
+        }
+    }
+
+    ; true if buf holds n pattern bytes starting at stream offset 'first'
+    sub pattern_ok(uword buf, uword n, ubyte first) -> bool {
+        chk_pat = first
+        chk_errors = 0
+        check_pattern(buf, n)
+        return chk_errors == 0
+    }
+
+    ; three datagrams queued up must come out as three reads
+    sub t_udp_bounds() -> ubyte {
+        ubyte fd = udp_open(cfg.server, 0)
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        if not udp_cmd(fd, iso:"U:SEND", 3, 20, $ffff)
+            return FAIL
+        sys.wait(30)            ; let all three arrive first
+        ubyte i
+        for i in 0 to 2 {
+            uword n = udp_wait(fd, rxbuf, 60)
+            if n == socket.SOCKET_ERROR {
+                det("datagram ")
+                detn(i)
+                det(": ")
+                det_errno()
+                return FAIL
+            }
+            if n != 20 or not pattern_ok(rxbuf, n, i) {
+                det("datagram ")
+                detn(i)
+                det(" got ")
+                detn(n)
+                det(" bytes, first ")
+                detn(rxbuf[0])
+                return FAIL
+            }
+        }
+        n = socket.recv(fd, rxbuf, socket.MAX_RECV)
+        if n != socket.SOCKET_ERROR or socket.errno != socket.EWOULDBLOCK {
+            det("extra read: ")
+            detn(n)
+            det(" ")
+            det_errno()
+            return FAIL
+        }
+        det("3 x 20")
+        return PASS
+    }
+
+    ; a datagram larger than a read: the first MAX_RECV bytes, the rest gone
+    sub t_udp_trunc() -> ubyte {
+        ubyte fd = udp_open(cfg.server, 0)
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        if not udp_cmd(fd, iso:"U:SEND", 1, 1400, $ffff)
+            return FAIL
+        uword n = udp_wait(fd, rxbuf, 120)
+        if n == socket.SOCKET_ERROR {
+            det("no datagram: ")
+            det_errno()
+            det(" ")
+            det_ascii(socket.driver_status())
+            return FAIL
+        }
+        bool reported = socket.errno == socket.EMSGSIZE
+        detn(n)
+        det(" of 1400")
+        if reported
+            det(", truncation reported")
+        else
+            det(", not reported")
+        if n != socket.MAX_RECV or not pattern_ok(rxbuf, n, 0) {
+            det(", bad data")
+            return FAIL
+        }
+        ; the rest must not show up as another datagram
+        sys.wait(10)
+        n = socket.recv(fd, rxbuf, socket.MAX_RECV)
+        if n != socket.SOCKET_ERROR {
+            det(", rest came as ")
+            detn(n)
+            return FAIL
+        }
+        if socket.errno != socket.EWOULDBLOCK {
+            det(", then ")
+            det_errno()
+            return FAIL
+        }
+        ; the socket still works
+        if socket.send(fd, txbuf, 12) != 12 or udp_wait(fd, rxbuf, 120) != 12 {
+            det(", echo after: ")
+            det_errno()
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; a connected UDP socket takes datagrams only from its peer's port
+    sub t_udp_wrongport() -> ubyte {
+        ubyte fd = udp_open(cfg.server, 0)
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        if not udp_cmd(fd, iso:"U:OTHER", 16, $ffff, $ffff)
+            return FAIL
+        uword n = udp_wait(fd, rxbuf, 120)
+        if n == socket.SOCKET_ERROR {
+            det("nothing: ")
+            det_errno()
+            return FAIL
+        }
+        rxbuf[min_uw(n, 9)] = 0
+        det_ascii(rxbuf)
+        if strings.startswith(rxbuf, iso:"WRONGPORT") {
+            det(" accepted from another port")
+            return FAIL
+        }
+        if not strings.startswith(rxbuf, iso:"RIGHTPORT")
+            return FAIL
+        return PASS
+    }
+
+    ; sending to a port nobody listens on: what does the next recv say?
+    sub t_udp_closed() -> ubyte {
+        ubyte fd = socket.create(socket.SOCK_DGRAM)
+        if not socket.connect(fd, cfg.server, cfg.port + 3) {
+            det("connect: ")
+            det_errno()
+            return FAIL
+        }
+        if socket.send(fd, txbuf, 8) != 8 {
+            det("send: ")
+            det_errno()
+            return FAIL
+        }
+        uword n = udp_wait(fd, rxbuf, 60)
+        if n != socket.SOCKET_ERROR {
+            det("got data ")
+            detn(n)
+            return FAIL
+        }
+        det("recv ")
+        det_errno()
+        n = socket.send(fd, txbuf, 8)
+        det(", 2nd send ")
+        if n == socket.SOCKET_ERROR
+            det_errno()
+        else
+            det("ok")
+        return PASS
+    }
+
+    ; three UDP sockets at once, each gets its own echo
+    uword[] udp_multi_sizes = [10, 300, 700]
+
+    sub t_udp_multi() -> ubyte {
+        ubyte[3] fds
+        ubyte i
+        for i in 0 to 2 {
+            fds[i] = udp_open(cfg.server, 0)
+            if fds[i] == socket.INVALID_SOCKET
+                return FAIL
+        }
+        for i in 0 to 2 {
+            uword size = udp_multi_sizes[i]
+            if socket.send(fds[i], tx_at(i), size) != size {
+                det("send ")
+                detn(i)
+                det(": ")
+                det_errno()
+                return FAIL
+            }
+        }
+        for i in 2 downto 0 {
+            uword n = udp_wait(fds[i], rxbuf, 120)
+            if n != udp_multi_sizes[i] or not pattern_ok(rxbuf, n, i) {
+                det("socket ")
+                detn(i)
+                det(" got ")
+                detn(n)
+                det(" ")
+                det_errno()
+                return FAIL
+            }
+        }
+        det("10/300/700")
+        return PASS
+    }
+
+    ; bind() to a chosen local port; then a socket for any host
+    sub t_udp_local() -> ubyte {
+        uword lport = cfg.port + 6
+        ubyte fd = udp_open(cfg.server, lport)
+        if fd == socket.INVALID_SOCKET {
+            if socket.errno == socket.EOPNOTSUPP {
+                det(" ")
+                det_ascii(socket.driver_status())
+                return SKIP
+            }
+            return FAIL
+        }
+        if socket.sock_port[fd] != lport {
+            det("bound to ")
+            detn(socket.sock_port[fd])
+            return FAIL
+        }
+        if not udp_cmd(fd, iso:"U:WHO", $ffff, $ffff, $ffff)
+            return FAIL
+        uword n = udp_wait(fd, rxbuf, 120)
+        if n == socket.SOCKET_ERROR {
+            det("who: ")
+            det_errno()
+            return FAIL
+        }
+        rxbuf[min_uw(n, 20)] = 0
+        det_ascii(rxbuf)
+        void strings.copy(iso:"PORT ", tmp)
+        void strings.append(tmp, conv.str_uw(lport))
+        if strings.compare(rxbuf, tmp) != 0
+            return FAIL
+
+        ; any host: takes a datagram the server sends on its own
+        uword aport = cfg.port + 7
+        ubyte afd = udp_open(iso:"0.0.0.0", aport)
+        if afd == socket.INVALID_SOCKET {
+            det(", any host ")
+            det_ascii(socket.driver_status())
+            return FAIL
+        }
+        if not udp_cmd(fd, iso:"U:TO", aport, 32, $ffff)
+            return FAIL
+        n = udp_wait(afd, rxbuf, 120)
+        if n != 32 or not pattern_ok(rxbuf, n, 0) {
+            det(", any host got ")
+            detn(n)
+            det(" ")
+            det_errno()
+            return FAIL
+        }
+        det(", any host ok")
+        return PASS
+    }
+
+    ; A stream of datagrams, gap ms apart: how many arrive, in order?  With
+    ; no gap the server sends faster than we read, so some are lost: that
+    ; is UDP, and only bad data fails the test.
+    sub t_udp_burst(ubyte gap) -> ubyte {
+        const ubyte COUNT = 64
+        const uword SIZE = 512
+        ubyte fd = udp_open(cfg.server, 0)
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        if not udp_cmd(fd, iso:"U:SEND", COUNT, SIZE, gap)
+            return FAIL
+        ubyte got = 0
+        ubyte disorder = 0
+        ubyte bad = 0
+        ubyte expect = 0
+        uword t0 = cbm.RDTIM16()
+        uword tlast = t0
+        repeat {
+            uword n = udp_wait(fd, rxbuf, 90)
+            if n == socket.SOCKET_ERROR
+                break
+            tlast = cbm.RDTIM16()
+            got++
+            ubyte seq = rxbuf[0]
+            if seq != expect
+                disorder++
+            expect = seq + 1
+            if n != SIZE or not pattern_ok(rxbuf, n, seq)
+                bad++
+            if got == COUNT
+                break
+        }
+        detn(got)
+        det("/")
+        detn(COUNT)
+        det(" gaps ")
+        detn(disorder)
+        det(" bad ")
+        detn(bad)
+        det(", ")
+        det_rate((got as uword) * SIZE, tlast - t0)
+        if got == 0 or bad != 0
+            return FAIL
         return PASS
     }
 

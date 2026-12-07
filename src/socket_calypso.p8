@@ -84,6 +84,12 @@ socket {
         return calypso.poll.socket[hw]
     }
 
+    sub bind(ubyte fd, uword port) -> bool {
+        if valid_fd(fd)
+            errno = EOPNOTSUPP
+        return false
+    }
+
     sub connect(ubyte fd, uword host, uword port) -> bool {
         if not valid_fd(fd)
             return false

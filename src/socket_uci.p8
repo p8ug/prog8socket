@@ -10,6 +10,10 @@
 ;   - recv() reads straight into the caller's buffer
 ;   - a TCP socket whose peer closed is closed by the firmware itself when
 ;     the read reports it (status 01); close() takes that into account
+;   - bind() of a UDP socket uses OPEN_UDP_LOCAL ($0a) in connect(), which
+;     only newer firmware has; elsewhere connect() fails with EOPNOTSUPP.
+;     connect(fd, "0.0.0.0", port) on a bound socket takes datagrams from
+;     any host that sends from that port
 ;   - listen()/accept() use the listener commands $12-$15, which only some
 ;     firmware has; elsewhere listen() fails with EOPNOTSUPP
 ;
@@ -87,6 +91,23 @@ socket {
         return false
     }
 
+    ; Ask for a local port for a UDP socket; connect() opens it there.
+    sub bind(ubyte fd, uword port) -> bool {
+        if not valid_fd(fd)
+            return false
+        if sock_state[fd] != STATE_CREATED {
+            errno = EISCONN
+            return false
+        }
+        if sock_type[fd] != SOCK_DGRAM {
+            errno = EOPNOTSUPP
+            return false
+        }
+        sock_port[fd] = port
+        errno = EOK
+        return true
+    }
+
     sub connect(ubyte fd, uword host, uword port) -> bool {
         if not valid_fd(fd)
             return false
@@ -94,13 +115,19 @@ socket {
             errno = EISCONN
             return false
         }
-        ubyte cmd = uci.NET_CMD_OPEN_TCP
-        if sock_type[fd] == SOCK_DGRAM
-            cmd = uci.NET_CMD_OPEN_UDP
-        if not uci.open_socket(cmd, host, port) {
+        bool ok
+        if sock_type[fd] == SOCK_STREAM
+            ok = uci.open_socket(uci.NET_CMD_OPEN_TCP, host, port)
+        else if sock_port[fd] != 0
+            ok = uci.open_udp_local(host, port, sock_port[fd])
+        else
+            ok = uci.open_socket(uci.NET_CMD_OPEN_UDP, host, port)
+        if not ok {
             set_errno()
             return false
         }
+        if sock_type[fd] == SOCK_DGRAM and uci.data_len >= 3
+            sock_port[fd] = mkword(uci.data[2], uci.data[1])
         sock_handle[fd] = uci.data[0]
         sock_state[fd] = STATE_CONNECTED
         errno = EOK

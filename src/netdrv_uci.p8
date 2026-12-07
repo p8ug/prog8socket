@@ -67,6 +67,7 @@ uci {
     const ubyte NET_CMD_GET_IPADDR          = $05
     const ubyte NET_CMD_OPEN_TCP            = $07
     const ubyte NET_CMD_OPEN_UDP            = $08
+    const ubyte NET_CMD_OPEN_UDP_LOCAL      = $0a   ; newer firmware only
     const ubyte NET_CMD_CLOSE_SOCKET        = $09
     const ubyte NET_CMD_READ_SOCKET         = $10
     const ubyte NET_CMD_WRITE_SOCKET        = $11
@@ -444,6 +445,25 @@ _done   tya                     ; return P8ZP_SCRATCH_W1 + Y
         cmdbuf[3] = msb(port)
         sys.memcopy(host, cmdbuf + 4, length + 1)
         return command(cmdbuf, length + 5, 0, 0) and status_code == S_OK and data_len != 0
+    }
+
+    ; OPEN_UDP_LOCAL: a UDP socket on local port lport.  Handle in data[0],
+    ; the bound port in data[1..2].  Firmware without the command answers
+    ; S_UNKNOWN_CMD.
+    sub open_udp_local(uword host, uword port, uword lport) -> bool {
+        ubyte length = strings.length(host)
+        if length > 248 {
+            status_code = S_INVALID
+            return false
+        }
+        cmdbuf[0] = TARGET_NETWORK
+        cmdbuf[1] = NET_CMD_OPEN_UDP_LOCAL
+        cmdbuf[2] = lsb(port)
+        cmdbuf[3] = msb(port)
+        cmdbuf[4] = lsb(lport)
+        cmdbuf[5] = msb(lport)
+        sys.memcopy(host, cmdbuf + 6, length + 1)
+        return command(cmdbuf, length + 7, 0, 0) and status_code == S_OK and data_len != 0
     }
 
     sub close_socket(ubyte handle) -> bool {

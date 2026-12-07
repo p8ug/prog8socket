@@ -2,7 +2,8 @@
 """
 c64screen - print the text screen of a C64 Ultimate as plain text.
 
-Reads screen memory ($0400-$07E7) with 'c64u machine read-mem' and turns
+Reads screen memory ($0400-$07E7) with 'c64u machine read-mem' (or, with
+--host or C64U_HOST set, straight from the Ultimate's REST API) and turns
 the screen codes into ASCII (lowercase character set: codes 1-26 are
 lowercase letters, 65-90 uppercase).  Reverse video is ignored.
 
@@ -11,8 +12,10 @@ lowercase letters, 65-90 uppercase).  Reverse video is ignored.
 """
 
 import argparse
+import os
 import subprocess
 import sys
+import urllib.request
 
 
 def screencode_to_ascii(code: int) -> str:
@@ -32,13 +35,20 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--base", default="0400", help="screen memory address (hex)")
     ap.add_argument("--device", help="c64u device name from its config")
+    ap.add_argument("--host", default=os.environ.get("C64U_HOST"),
+                    help="Ultimate host name or address: use its REST API instead of the c64u tool")
     args = ap.parse_args()
 
-    cmd = ["c64u"]
-    if args.device:
-        cmd += ["--device", args.device]
-    cmd += ["machine", "read-mem", args.base, "--length", "1000", "--raw"]
-    data = subprocess.run(cmd, check=True, capture_output=True).stdout
+    if args.host:
+        url = f"http://{args.host}/v1/machine:readmem?address={args.base}&length=1000"
+        with urllib.request.urlopen(url, timeout=10) as r:
+            data = r.read()
+    else:
+        cmd = ["c64u"]
+        if args.device:
+            cmd += ["--device", args.device]
+        cmd += ["machine", "read-mem", args.base, "--length", "1000", "--raw"]
+        data = subprocess.run(cmd, check=True, capture_output=True).stdout
     if len(data) != 1000:
         sys.exit(f"expected 1000 bytes, got {len(data)}")
     lines = []
