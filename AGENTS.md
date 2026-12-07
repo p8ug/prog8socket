@@ -8,6 +8,9 @@ the user to run `python3 setup.py` (or `py setup.py` on Windows) from the
 repository root, or offer to run it yourself.  Do not continue without
 the reference files.
 
+There is a new compiler, p8p8, to use via the program `p8c` in the path.
+Its library is in ~/.local/lib/p8p8.
+
 ## Agent skills
 
 The author of the Prog8 compiler has created agent skill files for writing

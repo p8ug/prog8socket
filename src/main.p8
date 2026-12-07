@@ -1,7 +1,7 @@
 %zeropage basicsafe
 
-%import libnet_uci
-%import socket
+;%import netdrv_uci
+%import socket_uci
 %import textio
 
 main {
@@ -40,6 +40,8 @@ main {
             opened = true
         } else {
             txt.print("connection failed\n")
+            txt.print_uwhex(handle, true)
+            txt.nl()
         }
 
         if connected {
@@ -56,30 +58,30 @@ main {
             ; ask for data, see if that changes the flags
 ;            bytes_read = socket.recv(sockfd, net.MAX_SOCKET_READ)
             bytes_read = socket.recv(sockfd, 2048)
-            txt.print("debug: bytes_read: ")
+            txt.print("bytes_read: ")
             txt.print_uw(bytes_read)
             txt.nl()
 
             ubyte i
             ; $ffff (signed value: -1) means nothing read.
             if bytes_read == net.NET_NODATA {
-                txt.print("no data read.\n")
+                txt.print(" [no data] ")
             } else if bytes_read == net.NET_ERROR {
                 txt.print("read error\n")
             } else if bytes_read == net.NET_CLOSED {
                 txt.print("closed by host\n")
                 connected = false
             } else {
-                for i in 0 to 10 {
-                    txt.print_ubhex(net.uii_data[i], false)
-                    txt.spc()
-                }
-                txt.nl()
-                for i in 2 to 30 {
-                    if net.uii_data[i] == $00
-                        break
-                    txt.chrout(net.uii_data[i])
-                }
+;                for i in 0 to 10 {
+;                    txt.print_ubhex(net.uii_data[i], false)
+;                    txt.spc()
+;                }
+;                txt.nl()
+;                for i in 2 to 30 {
+;                    if net.uii_data[i] == $00
+;                        break
+;                    txt.chrout(net.uii_data[i])
+;                }
             }
 
             txt.nl()
@@ -88,7 +90,6 @@ main {
                 if net.status_reg != $00 {
                     txt.print("no data?\n")
                 }
-;                sys.wait(20)
                 txt.chrout('x')
             }
 
@@ -96,22 +97,36 @@ main {
             ; try some read benchmarking...
             cbm.SETTIM(0,0,0)
 
-            repeat 30 {
+            long size
+            bool reading = true
+            while reading {
                 bytes_read = socket.recv(sockfd, 800)
                 if bytes_read == net.NET_NODATA {
-                    txt.print("no data read.\n")
+                    txt.print(" [no data] ")
+                    reading = false
                 } else if bytes_read == net.NET_ERROR {
                     txt.print("read error\n")
+                    reading = false
                 } else if bytes_read == net.NET_CLOSED {
                     txt.print("closed by host\n")
-                    break
+                    reading = false
                 } else if bytes_read != 800 {
-                    txt.print("\nshort read\n")
+                    txt.print("\nshort read: ")
+                    txt.print_uw(bytes_read)
+                    txt.nl()
+                    reading = false
+                    size += bytes_read
+                } else {
+                    size += bytes_read
+                    txt.chrout('.')
                 }
             }
             txt.nl()
             txt.print("\njiffies: ")
             txt.print_uw(cbm.RDTIM16())
+            txt.nl()
+            txt.print("size: ")
+            txt.print_l(size)
             txt.nl()
         }
 

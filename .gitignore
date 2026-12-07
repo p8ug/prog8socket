@@ -14,3 +14,5 @@ prog8lib-*/
 .claude/settings.local.json
 # upstream docs
 uci_docs/
+# save files
+save/

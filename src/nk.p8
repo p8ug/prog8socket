@@ -10,8 +10,7 @@
 %import textio
 
 ; local modules
-%import libnet_uci
-%import socket
+%import socket_uci
 %import nk_platform
 
 main {
@@ -30,7 +29,7 @@ main {
     uword filesize
 
     ; receive buffer
-    const uword recvbufsize = 10000
+    const uword recvbufsize = nk.recvbufsize
     uword recvbuf = memory("recv", recvbufsize, 256)
     uword recvbufptr
     uword recvsize
@@ -110,7 +109,17 @@ main {
         ; debug
         txt.print("Parsing config file...")
         txt.nl()
+        ubyte dbgcount = 0
         while read_line() {
+            ; debug
+          ;  txt.nl()
+          ;  txt.nl()
+          txt.print(line)
+          txt.nl()
+          ;  txt.nl()
+          ;dbgcount++
+          ;if dbgcount > 10
+          ;  repeat {}
             if strings.startswith(line, ">HOST:") {
                 parse_host()
             }
@@ -304,6 +313,9 @@ main {
         txt.print("File sent, waiting a few seconds for compile...")
         txt.nl()
 
+        ; delay 1 second
+        ;sys.wait(60)
+
         ; read responses
         getdata()
 
@@ -313,6 +325,11 @@ main {
         ; txt.nl()
 
         while recv_line() {
+            ; debug
+            if line[0] == iso:'>' {
+                txt.print(line)
+                txt.nl()
+            }
             if strings.startswith(line, iso:">ERROR") {
                 txt.print("Compile error")
                 txt.nl()
@@ -334,7 +351,7 @@ main {
                 }
                 txt.print("Binary received...")
                 ; debug
-                print_ascii(line)
+                ;print_ascii(line)
                 txt.nl()
                 if diskio.exists(binary) {
                     txt.print("deleting: ")
@@ -374,17 +391,17 @@ main {
     }
 
     ; append :filesize to string
-    sub fixup_file(uword pointer, uword fsize) {
-        ubyte strlen = strings.length(pointer)
+    sub fixup_file(uword fpointer, uword fsize) {
+        ubyte strlen = strings.length(fpointer)
         uword sizeptr = conv.str_uw(fsize)
         ubyte sizelen = strings.length(sizeptr)
 
         ; add ":" to end of string
-        pointer[strlen] = ':'
+        fpointer[strlen] = ':'
         ; copy number string
-        void strings.copy(sizeptr, pointer + strlen + 1)
+        void strings.copy(sizeptr, fpointer + strlen + 1)
         ; null terminate
-        pointer[strlen + sizelen + 1] = 0
+        fpointer[strlen + sizelen + 1] = 0
     }
 
     ; parse ">HOST:" lines
@@ -573,6 +590,10 @@ main {
             idle = 0
             if recvsize + bytes_read > recvbufsize {
                 txt.print("receive buffer full\n")
+                ;debug
+                txt.nl()
+                txt.print_uwhex(&recvbuf + recvsize, true)
+                txt.nl()
                 recvfull = true
                 break
             }

@@ -1,0 +1,7 @@
+>HOST:192.168.70.10:8056
+>CLIENT:macbookpro
+>PROJECT:hello.prg
+>TARGET:c64prog8
+>FILES:2
+>MAIN:hello.p8
+>EXTRA:module.p8

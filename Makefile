@@ -35,33 +35,43 @@ EMU_REU=-reu -reusize $(EMU_REUSIZE)
 EMU=$(EMU_CMD) $(EMU_BASE) $(EMU_KERNAL) $(EMU_DISK) $(EMU_REU)
 EMU128=$(EMU_CMD128) $(EMU_BASE) $(EMU_KERNAL) $(EMU_DISK) $(EMU_REU)
 
-PCC=prog8c
-PCCARGSC64=-srcdirs src:src/c64 -asmlist -target c64 -out build
-PCCARGSC128=-srcdirs src:src/c128 -asmlist -target c128 -out build
+PCC=p8c
+PCCARGSC64=-srcdirs src:src/c64 -asmlist -target c64
+PCCARGSC128=-srcdirs src:src/c128 -asmlist -target c128
+PCCARGSCX16=-srcdirs src:src/cx16 -asmlist -target cx16
 
-PROGS	= build/main.prg build/nk.prg
-SRCS	= src/main.p8 src/socket.p8 src/libnet_uci.p8 src/nk.p8
+PROGS	= build/mainc64.prg build/nkc64.prg build/maincx16.prg build/nkcx16.prg
+SRCS	= src/main.p8 src/nk.p8
+SRCSC64	= $(SRCS) src/socket_uci.p8 src/netdrv_uci.p8
+SRCSCX16= $(SRCS) src/socket_calypso.p8 src/netdrv_calypso.p8
 
 all: build $(PROGS) disk
 
 build:
 	$(MD) build/
 
-build/main.prg: $(SRCS)
-	$(PCC) $(PCCARGSC64) $<
+build/mainc64.prg: src/main.p8 $(SRCSC64)
+	$(PCC) $(PCCARGSC64) -o $@ $<
 
 build/main128.prg: $(DEMO128)
 	$(PCC) $(PCCARGSC128) $<
 
-build/nk.prg: src/nk.p8
-	$(PCC) $(PCCARGSC64) $<
+build/nkc64.prg: src/nk.p8 $(SRCSC64)
+	$(PCC) $(PCCARGSC64) -o $@ $<
+
+build/maincx16.prg: src/main.p8 $(SRCSCX16)
+	$(PCC) $(PCCARGSCX16) -o $@ $<
+
+build/nkcx16.prg: src/nk.p8 $(SRCSCX16)
+	$(PCC) $(PCCARGSCX16) -o $@ $<
 
 clean:
 	$(RM) build/*
 
 disk:
 	c1541 -format $(DISKNAME),52 $(DISKTYPE) $(DISK) > /dev/null
-	c1541 -attach $(DISK) -write build/main.prg main,p > /dev/null
+	c1541 -attach $(DISK) -write build/mainc64.prg main,p > /dev/null
+	c1541 -attach $(DISK) -write build/nkc64.prg nk,p > /dev/null
 
 emu:
 	$(EMU)
@@ -71,6 +81,12 @@ emu-nk:	build/nk.prg
 
 emu128:
 	$(EMU128)
+
+push-to-c64u:   clean build/mainc64.prg
+	c64u runners run-prg-upload build/mainc64.prg
+
+push-nk-to-c64u:   clean build/nkc64.prg
+	c64u runners run-prg-upload build/nkc64.prg
 
 #
 # end-of-file
