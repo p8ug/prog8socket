@@ -1,6 +1,11 @@
+;
+; Calypso (Commander X16) driver: net.bin at $A000, parameters in zero page.
+; See https://codeberg.org/smrobtzz/x16-esp-fw/src/branch/main/x16/net/net.p8
+; socket_calypso.p8 builds the portable socket API on top of it.
+;
 %import lib
 
-net {
+calypso {
     %option ignore_unused
 
     const byte IP_V4 = 4
@@ -38,11 +43,6 @@ net {
     const byte SER_ARG1_PARITY_NONE   = (0 << 2)
     const byte SER_ARG1_PARITY_ODD    = (1 << 2)
     const byte SER_ARG1_PARITY_EVEN   = (2 << 2)
-
-    ; error
-    const uword NET_CLOSED              = $fffd
-    const uword NET_ERROR               = $fffe
-    const uword NET_NODATA              = $ffff
 
     const byte SOCK_STAT_HAS_DATA  = 1
     const byte SOCK_STAT_CONNECTED = 2

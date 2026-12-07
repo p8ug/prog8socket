@@ -214,3 +214,74 @@ hardware.
   library expects `$FFFF`).
 - Whether the post-push wait ever hangs on a slow or unreachable host.
 - Whether the `accept()` timeout ever triggers.
+
+---
+
+# Restructure and hardware testing (2026-12-07)
+
+The sections above describe the old `libnet_uci.p8` / `socket.p8` code.
+That code has since been reorganized, and it has now been tested on a C64 Ultimate
+(firmware 1.2.1, FPGA 126, core 1.50).
+
+## Layout
+
+| File | Block | Role |
+|------|-------|------|
+| `src/socket_base.p8` | `socket` (merged) | Portable part: socket table, `errno`/`strerror`, `send_all`, `recv_wait`, `recv_all`, `recv_line`, `inet_ntoa`, PETSCII/ASCII helpers. The API contract is in its header. |
+| `src/socket_uci.p8` | `socket` | UCI driver for the API |
+| `src/netdrv_uci.p8` | `uci` | UCI hardware: one `command()` transaction per call, with timeouts and recovery |
+| `src/socket_calypso.p8` | `socket` | Calypso driver for the same API (untested, compiles for cx16) |
+| `src/netdrv_calypso.p8` | `calypso` | net.bin interface (was block `net`) |
+| `src/<target>/net_platform.p8` | | Picks the driver per target: programs `%import net_platform` |
+| `src/nettest.p8` | | Test client, 22 tests (`make run-nettest`) |
+| `src/main.p8` | | Minimal example |
+| `tools/nettestd.py` | | Test server (TCP/UDP, port 6464) |
+| `tools/c64u_nettest.sh` | | Start server, upload, wait for result |
+| `tools/c64screen.py` | | Print the C64U screen as text |
+
+API changes for programs: `socket.init()` replaces `net.load()`,
+`create(SOCK_STREAM|SOCK_DGRAM)` and `connect(fd, host, port)` replace
+`sockaddr0`, and `send_all` replaces `send_chunks`. `recv(fd, buf, size)`
+now fills the caller's buffer. It returns `n`, `0` when the peer closed, or
+`SOCKET_ERROR` with `errno` (`EWOULDBLOCK` = no data yet). The old
+`NET_ERROR`/`NET_NODATA`/`NET_CLOSED` codes are gone.
+
+## Firmware behaviour found (C64U 1.2.1)
+
+- **Empty READ takes about 40 ms.** 10 empty reads took 24 jiffies. Wait
+  loops must use the jiffy clock, never a read count; `nk.p8` now does this.
+- **`02,NO DATA: <errno>` reports every failed receive**, not only "nothing
+  yet". After an RST it is `02,NO DATA: 104`. Only errno 11 means
+  `EWOULDBLOCK`; 104 maps to `ECONNRESET`.
+- **Refused connect:** `11,ERROR ON CONNECT: 104` within 1 jiffy. **Unknown host:**
+  `84` at once.
+- **No listener:** `$12` answers `21,UNKNOWN COMMAND`, so `listen()` reports
+  `EOPNOTSUPP` and the test is skipped.
+- **Handles:** the firmware reuses handles (20 open/close cycles all got handle
+  7). On a peer close the firmware closes the handle itself (status 01).
+  `close()` therefore only sends CLOSE for an EOF socket when no other socket
+  of ours holds the same handle.
+- **Writes of up to 893 bytes** (command queue 896 - 3) and reads of 892 work.
+  UDP datagrams of 892 bytes round-trip.
+
+## Results (1 MHz, turbo off)
+
+All 21 tests pass; `listen` is skipped. Throughput in bytes per second:
+
+| | first run | asm loops | + zero-copy read |
+|--|--|--|--|
+| download 32k | 5765 | 20915 | 32230 |
+| upload 32k | 17712 | 40124 | 40124 |
+| bidirectional 16k each way | 7680 | 11565 | 12850 |
+
+At 20 MHz (turbo on): about 85 KB/s down, 178 KB/s up, 47 KB/s bidirectional.
+
+## Still open
+
+- The Calypso driver is untested. Its connect, poll and recv logic follows the old code.
+- `nk.p8` is ported and compiles, but has not been run against `prog8nkd` on hardware.
+- Optional upstream commands: `OPEN_UDP_LOCAL` ($0A, UDP from a chosen local
+  port), and reads up to 1472 bytes with Data More (the driver already
+  follows Data More blocks).
+- Bidirectional speed is limited by the 40 ms empty reads. A UDP or receive
+  side benchmark with fewer empty polls would show the remaining headroom.

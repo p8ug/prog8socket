@@ -1,0 +1,897 @@
+;
+; nettest - test client for the socket library.
+;
+; Talks to tools/nettestd.py.  The server address comes from the module
+; nettest_config (src/nettest_config.p8, or build/gen/nettest_config.p8
+; that 'make nettest SERVER=a.b.c.d' writes).
+;
+; Results show on screen and are also sent to the server over a separate
+; "log" connection (RESULT lines, then DONE <passed> <failed>), so a run
+; can be followed and checked on the host.
+;
+
+%zeropage basicsafe
+%import textio
+%import conv
+%import strings
+%import net_platform
+%import nettest_config
+
+main {
+    const ubyte FAIL = 0
+    const ubyte PASS = 1
+    const ubyte SKIP = 2
+
+    ubyte passed
+    ubyte failed
+    ubyte skipped
+    ubyte logfd = socket.INVALID_SOCKET
+
+    ; tx holds a pattern of 251*8 bytes plus room to start at any phase
+    const uword TXBUF_SZ = 3072
+    const uword PATTERN_BLOCK = 251 * 8
+    uword txbuf = memory("txbuf", TXBUF_SZ, 256)
+    uword rxbuf = memory("rxbuf", 2048, 256)
+
+    str line     = "?" * 100        ; reply lines from the server (ascii)
+    str msg      = "?" * 160        ; outgoing lines
+    str testname = "?" * 24
+    str detail   = "?" * 80
+    str tmp      = "?" * 100
+
+    ; pattern state: byte k of a stream is k % 251
+    ubyte gen_pat
+    ubyte chk_pat
+    uword chk_errors
+
+    sub start() {
+        txt.lowercase()
+        detail[0] = 0
+        txt.print("nettest: socket library tests\n")
+        txt.print("server: ")
+        txt.print(cfg.server)
+        txt.chrout(':')
+        txt.print_uw(cfg.port)
+        txt.nl()
+
+        if not socket.init() {
+            txt.print("no network hardware: ")
+            txt.print(socket.strerror(socket.errno))
+            txt.nl()
+            return
+        }
+
+        ; pre-fill the transmit pattern
+        gen_pat = 0
+        fill_pattern(txbuf, TXBUF_SZ)
+
+        ; log connection
+        logfd = open_cmd("ping")
+        if logfd == socket.INVALID_SOCKET {
+            txt.print("cannot reach server: ")
+            txt.print(detail)
+            txt.nl()
+            txt.print("(results on screen only)\n")
+        }
+        log_line("log nettest started, driver ")
+
+        run("info", t_info())
+        run("local ip", t_local_ip())
+        run("ping", t_ping())
+        run("echo small", t_echo_small())
+        run("echo sizes", t_echo_sizes())
+        run("source 8k", t_source(8192, true))
+        run("sink 8k", t_sink(8192))
+        run("peer close", t_eof())
+        run("no data", t_nodata())
+        run("refused", t_refused())
+        run("bad host", t_badhost())
+        run("bad fd", t_badfd())
+        run("multi 4", t_multi())
+        run("max sockets", t_maxsock())
+        run("reuse 20", t_reuse())
+        run("peer reset", t_reset())
+        run("udp echo", t_udp())
+        run("bidir 8k", t_bidir(8192))
+        run("listen", t_listen())
+        run("bench down 32k", t_source(32768, false))
+        run("bench up 32k", t_sink(32768))
+        run("bench bidir 16k", t_bidir(16384))
+
+        txt.print("\npassed ")
+        txt.print_ub(passed)
+        txt.print(" failed ")
+        txt.print_ub(failed)
+        txt.print(" skipped ")
+        txt.print_ub(skipped)
+        txt.nl()
+        txt.print(socket.driver_stats())
+        txt.nl()
+
+        if logfd != socket.INVALID_SOCKET {
+            void strings.copy("log ", msg)
+            void strings.append(msg, socket.driver_stats())
+            log_send()
+            void strings.copy("done ", msg)
+            void strings.append(msg, conv.str_ub(passed))
+            void strings.append(msg, " ")
+            void strings.append(msg, conv.str_ub(failed))
+            void strings.append(msg, " ")
+            void strings.append(msg, conv.str_ub(skipped))
+            log_send()
+            void socket.recv_line(logfd, line, len(line) - 1)
+        }
+        socket.close_all()
+    }
+
+    ; ------------------------------------------------------------------
+    ; test framework
+    ; ------------------------------------------------------------------
+
+    ; Print and report a result.  The test itself has already run: it is
+    ; the argument.  Tests explain themselves in 'detail'.
+    sub run(uword name, ubyte result) {
+        txt.print(name)
+        txt.print(": ")
+        when result {
+            PASS -> {
+                passed++
+                txt.print("pass")
+            }
+            SKIP -> {
+                skipped++
+                txt.print("skip")
+            }
+            else -> {
+                failed++
+                txt.print("FAIL")
+            }
+        }
+        if detail[0] != 0 {
+            txt.spc()
+            txt.print(detail)
+        }
+        txt.nl()
+
+        void strings.copy("result ", msg)
+        void strings.append(msg, name)
+        when result {
+            PASS -> void strings.append(msg, " pass ")
+            SKIP -> void strings.append(msg, " skip ")
+            else -> void strings.append(msg, " fail ")
+        }
+        void strings.append(msg, detail)
+        log_send()
+        detail[0] = 0
+        ; leave no socket open between tests (except the log connection)
+        ubyte fd
+        for fd in 0 to socket.MAX_SOCKETS - 1 {
+            if fd != logfd and socket.sock_state[fd] != socket.STATE_FREE
+                void socket.close(fd)
+        }
+    }
+
+    ; append to the detail text, never past its end
+    sub det(uword text) {
+        if strings.length(detail) + strings.length(text) < len(detail) - 1
+            void strings.append(detail, text)
+    }
+
+    sub detn(uword value) {
+        det(conv.str_uw(value))
+    }
+
+    sub det_errno() {
+        det(socket.strerror(socket.errno))
+    }
+
+    ; append an ascii text (from the network) to the detail
+    sub det_ascii(uword text) {
+        void strings.ncopy(text, tmp, len(tmp) - 1)
+        socket.to_petscii(tmp, tmp)
+        det(tmp)
+    }
+
+    ; "<bytes> bytes <jiffies> jif <rate> b/s"
+    sub det_rate(uword bytes, uword jiffies) {
+        if jiffies == 0
+            jiffies = 1
+        long rate = (bytes as long) * 60 / jiffies
+        detn(bytes)
+        det(" in ")
+        detn(jiffies)
+        det(" jif, ")
+        det(conv.str_l(rate))
+        det(" b/s")
+    }
+
+    ; send msg (petscii) as a line on the log connection
+    sub log_send() {
+        if logfd == socket.INVALID_SOCKET
+            return
+        if not send_line(logfd, msg) {
+            void socket.close(logfd)
+            logfd = socket.INVALID_SOCKET
+        }
+    }
+
+    sub log_line(uword text) {
+        void strings.copy(text, msg)
+        void strings.append(msg, socket.driver_name)
+        log_send()
+    }
+
+    ; send a petscii text as an ascii line ending in LF
+    sub send_line(ubyte fd, uword text) -> bool {
+        if text != msg
+            void strings.copy(text, msg)
+        socket.to_ascii(msg, msg)
+        ubyte n = strings.length(msg)
+        msg[n] = $0a
+        bool ok = socket.send_all(fd, msg, n + 1) == n + 1
+        msg[n] = 0
+        return ok
+    }
+
+    ; Connect to the server and send a command line (petscii).  The reply
+    ; line (ascii) is left in 'line'.  Returns the fd, or INVALID_SOCKET with
+    ; the reason in the detail text.
+    sub open_cmd(uword cmd) -> ubyte {
+        ubyte fd = socket.create(socket.SOCK_STREAM)
+        if fd == socket.INVALID_SOCKET {
+            det("create: ")
+            det_errno()
+            return fd
+        }
+        if not socket.connect(fd, cfg.server, cfg.port) {
+            det("connect: ")
+            det_errno()
+            void socket.close(fd)
+            return socket.INVALID_SOCKET
+        }
+        if not send_line(fd, cmd) {
+            det("send: ")
+            det_errno()
+            void socket.close(fd)
+            return socket.INVALID_SOCKET
+        }
+        if socket.recv_line(fd, line, len(line) - 1) == socket.SOCKET_ERROR {
+            det("reply: ")
+            det_errno()
+            void socket.close(fd)
+            return socket.INVALID_SOCKET
+        }
+        return fd
+    }
+
+    ; open_cmd that also wants a reply starting with "OK"
+    sub open_ok(uword cmd) -> ubyte {
+        ubyte fd = open_cmd(cmd)
+        if fd == socket.INVALID_SOCKET
+            return fd
+        if not strings.startswith(line, iso:"OK") {
+            det("reply: ")
+            det_ascii(line)
+            void socket.close(fd)
+            return socket.INVALID_SOCKET
+        }
+        return fd
+    }
+
+    ; build "<word> <number>" in msg
+    sub cmd_num(uword cmdword, uword value) -> uword {
+        void strings.copy(cmdword, msg)
+        void strings.append(msg, " ")
+        void strings.append(msg, conv.str_uw(value))
+        return msg
+    }
+
+    sub fill_pattern(uword buf, uword n) {
+        if n == 0
+            return
+        repeat n {
+            @(buf) = gen_pat
+            buf++
+            gen_pat++
+            if gen_pat == 251
+                gen_pat = 0
+        }
+    }
+
+    sub check_pattern(uword buf, uword n) {
+        if n == 0
+            return
+        repeat n {
+            if @(buf) != chk_pat
+                chk_errors++
+            buf++
+            chk_pat++
+            if chk_pat == 251
+                chk_pat = 0
+        }
+    }
+
+    ; tx pointer for stream offset 'offset' (txbuf holds the pattern from 0)
+    sub tx_at(uword offset) -> uword {
+        return txbuf + offset % 251
+    }
+
+    sub min_uw(uword a, uword b) -> uword {
+        if a < b
+            return a
+        return b
+    }
+
+    ; ------------------------------------------------------------------
+    ; tests
+    ; ------------------------------------------------------------------
+
+    sub t_info() -> ubyte {
+        uword info = socket.driver_info()
+        det_ascii(info)
+        if strings.startswith(info, "no reply")
+            return FAIL
+        return PASS
+    }
+
+    sub t_local_ip() -> ubyte {
+        ubyte[4] ip
+        if not socket.local_ip(&ip) {
+            det_errno()
+            return FAIL
+        }
+        det(socket.inet_ntoa(&ip))
+        return PASS
+    }
+
+    sub t_ping() -> ubyte {
+        ubyte fd = open_cmd("ping")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        if strings.compare(line, iso:"PONG") != 0 {
+            det("got ")
+            det_ascii(line)
+            return FAIL
+        }
+        return PASS
+    }
+
+    sub t_echo_small() -> ubyte {
+        ubyte fd = open_ok("echo")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        str hello = iso:"hello, world"
+        if socket.send_string(fd, hello) != len(hello) {
+            det("send: ")
+            det_errno()
+            return FAIL
+        }
+        uword n = socket.recv_all(fd, rxbuf, len(hello))
+        rxbuf[n] = 0
+        if n != len(hello) or strings.compare(rxbuf, hello) != 0 {
+            det("got ")
+            detn(n)
+            det(" ")
+            det_errno()
+            return FAIL
+        }
+        return PASS
+    }
+
+    uword[] echo_sizes = [1, 2, 100, 251, 252, 253, 255, 256, 257, 511, 512, 891, 892, 893, 894, 1000, 1500, 2000]
+
+    sub t_echo_sizes() -> ubyte {
+        ubyte fd = open_ok("echo")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        ubyte i
+        for i in 0 to len(echo_sizes) - 1 {
+            uword size = echo_sizes[i]
+            uword n = socket.send_all(fd, txbuf, size)
+            if n != size {
+                det("size ")
+                detn(size)
+                det(" sent ")
+                detn(n)
+                det(" ")
+                det_errno()
+                return FAIL
+            }
+            n = socket.recv_all(fd, rxbuf, size)
+            if n != size {
+                det("size ")
+                detn(size)
+                det(" got ")
+                detn(n)
+                det(" ")
+                det_errno()
+                return FAIL
+            }
+            chk_pat = 0
+            chk_errors = 0
+            check_pattern(rxbuf, size)
+            if chk_errors != 0 {
+                det("size ")
+                detn(size)
+                det(" bad bytes ")
+                detn(chk_errors)
+                return FAIL
+            }
+        }
+        det("18 sizes 1-2000")
+        return PASS
+    }
+
+    ; server sends n pattern bytes, then closes.  verify=false only counts
+    ; the bytes (benchmark of the library alone).
+    sub t_source(uword n, bool verify) -> ubyte {
+        ubyte fd = open_ok(cmd_num("source", n))
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        chk_pat = 0
+        chk_errors = 0
+        uword total = 0
+        uword t0 = cbm.RDTIM16()
+        repeat {
+            uword got = socket.recv_wait(fd, rxbuf, socket.MAX_RECV)
+            if got == socket.SOCKET_ERROR {
+                det_errno()
+                det(" ")
+                break
+            }
+            if got == 0
+                break
+            if verify
+                check_pattern(rxbuf, got)
+            total += got
+        }
+        uword jiffies = cbm.RDTIM16() - t0
+        det_rate(total, jiffies)
+        if chk_errors != 0 {
+            det(" bad ")
+            detn(chk_errors)
+        }
+        if total == n and chk_errors == 0
+            return PASS
+        return FAIL
+    }
+
+    ; client sends n pattern bytes, the server checks them
+    sub t_sink(uword n) -> ubyte {
+        ubyte fd = open_ok(cmd_num("sink", n))
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword sent = 0
+        uword t0 = cbm.RDTIM16()
+        while sent < n {
+            ; PATTERN_BLOCK is a multiple of 251: every chunk starts at phase 0
+            uword chunk = min_uw(n - sent, PATTERN_BLOCK)
+            uword s = socket.send_all(fd, txbuf, chunk)
+            sent += s
+            if s != chunk {
+                det("send: ")
+                det_errno()
+                det(" ")
+                break
+            }
+        }
+        uword jiffies = cbm.RDTIM16() - t0
+        det_rate(sent, jiffies)
+        if socket.recv_line(fd, line, len(line) - 1) == socket.SOCKET_ERROR {
+            det(" no result: ")
+            det_errno()
+            return FAIL
+        }
+        if strings.startswith(line, iso:"RESULT PASS")
+            return PASS
+        det(" ")
+        det_ascii(line)
+        return FAIL
+    }
+
+    ; server closes right after its reply: recv() must return 0, every time
+    sub t_eof() -> ubyte {
+        ubyte fd = open_ok("close")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword n = socket.recv_wait(fd, rxbuf, 100)
+        if n != 0 {
+            det("recv ")
+            detn(n)
+            det(" ")
+            det_errno()
+            return FAIL
+        }
+        n = socket.recv(fd, rxbuf, 100)
+        if n != 0 {
+            det("2nd recv ")
+            detn(n)
+            return FAIL
+        }
+        if socket.send(fd, txbuf, 10) != socket.SOCKET_ERROR or socket.errno != socket.ENOTCONN {
+            det("send after eof not refused")
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; recv() on a quiet socket returns at once with EWOULDBLOCK
+    sub t_nodata() -> ubyte {
+        ubyte fd = open_ok(cmd_num("hold", 2000))
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword t0 = cbm.RDTIM16()
+        repeat 10 {
+            uword n = socket.recv(fd, rxbuf, 100)
+            if n != socket.SOCKET_ERROR or socket.errno != socket.EWOULDBLOCK {
+                det("recv ")
+                detn(n)
+                det(" ")
+                det_errno()
+                return FAIL
+            }
+        }
+        uword jiffies = cbm.RDTIM16() - t0
+        det("10 empty reads ")
+        detn(jiffies)
+        det(" jif")
+        if socket.recv_line(fd, line, len(line) - 1) == socket.SOCKET_ERROR or strings.compare(line, iso:"BYE") != 0 {
+            det(", no bye: ")
+            det_errno()
+            return FAIL
+        }
+        if socket.recv_wait(fd, rxbuf, 100) != 0 {
+            det(", no eof")
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; connect to a port nobody listens on
+    sub t_refused() -> ubyte {
+        ubyte fd = socket.create(socket.SOCK_STREAM)
+        uword t0 = cbm.RDTIM16()
+        bool ok = socket.connect(fd, cfg.server, cfg.port + 1)
+        uword jiffies = cbm.RDTIM16() - t0
+        if ok {
+            det("connected?")
+            return FAIL
+        }
+        det_errno()
+        det(" ")
+        det_ascii(socket.driver_status())
+        det(" ")
+        detn(jiffies)
+        det(" jif")
+        if socket.errno == socket.ECONNREFUSED
+            return PASS
+        return FAIL
+    }
+
+    sub t_badhost() -> ubyte {
+        ubyte fd = socket.create(socket.SOCK_STREAM)
+        uword t0 = cbm.RDTIM16()
+        bool ok = socket.connect(fd, "nosuchhost.invalid", 80)
+        uword jiffies = cbm.RDTIM16() - t0
+        if ok {
+            det("connected?")
+            return FAIL
+        }
+        det_errno()
+        det(" ")
+        detn(jiffies)
+        det(" jif")
+        if socket.errno == socket.EHOSTUNREACH
+            return PASS
+        return FAIL
+    }
+
+    sub t_badfd() -> ubyte {
+        if socket.send(7, txbuf, 1) != socket.SOCKET_ERROR or socket.errno != socket.EBADF {
+            det("send")
+            return FAIL
+        }
+        if socket.recv(200, rxbuf, 1) != socket.SOCKET_ERROR or socket.errno != socket.EBADF {
+            det("recv")
+            return FAIL
+        }
+        if socket.close(6) or socket.errno != socket.EBADF {
+            det("close")
+            return FAIL
+        }
+        if socket.create(99) != socket.INVALID_SOCKET or socket.errno != socket.EINVAL {
+            det("create")
+            return FAIL
+        }
+        ubyte fd = socket.create(socket.SOCK_STREAM)
+        if socket.recv(fd, rxbuf, 1) != socket.SOCKET_ERROR or socket.errno != socket.ENOTCONN {
+            det("recv unconnected")
+            return FAIL
+        }
+        void socket.close(fd)
+        if socket.close(fd) or socket.errno != socket.EBADF {
+            det("double close")
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; four echo connections at once, data must not cross
+    sub t_multi() -> ubyte {
+        ubyte[4] fds
+        ubyte k
+        for k in 0 to 3 {
+            fds[k] = open_ok("echo")
+            if fds[k] == socket.INVALID_SOCKET
+                return FAIL
+        }
+        det("handles")
+        for k in 0 to 3 {
+            det(" ")
+            detn(socket.sock_handle[fds[k]])
+        }
+        ubyte j
+        for k in 0 to 2 {
+            for j in k + 1 to 3 {
+                if socket.sock_handle[fds[k]] == socket.sock_handle[fds[j]] {
+                    det(" duplicate")
+                    return FAIL
+                }
+            }
+        }
+        ubyte round
+        for round in 0 to 2 {
+            ; send to all first, then read all back
+            for k in 0 to 3 {
+                sys.memset(rxbuf, 300, k * 16 + round + 1)
+                if socket.send_all(fds[k], rxbuf, 300) != 300 {
+                    det(" send ")
+                    det_errno()
+                    return FAIL
+                }
+            }
+            for k in 0 to 3 {
+                if socket.recv_all(fds[k], rxbuf, 300) != 300 {
+                    det(" recv ")
+                    det_errno()
+                    return FAIL
+                }
+                uword i
+                for i in 0 to 299 {
+                    if rxbuf[i] != k * 16 + round + 1 {
+                        det(" crossed data")
+                        return FAIL
+                    }
+                }
+            }
+        }
+        return PASS
+    }
+
+    ; open echo connections until the socket table is full
+    sub t_maxsock() -> ubyte {
+        ubyte count = 0
+        ubyte expect = socket.MAX_SOCKETS - socket.used_count()
+        repeat {
+            ubyte fd = socket.create(socket.SOCK_STREAM)
+            if fd == socket.INVALID_SOCKET
+                break
+            if not socket.connect(fd, cfg.server, cfg.port) {
+                det("connect #")
+                detn(count + 1)
+                det(": ")
+                det_errno()
+                return FAIL
+            }
+            count++
+        }
+        det("opened ")
+        detn(count)
+        if socket.errno != socket.EMFILE or count != expect {
+            det(" ")
+            det_errno()
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; open and close many times: nothing may leak
+    sub t_reuse() -> ubyte {
+        ubyte lo = 255
+        ubyte hi = 0
+        repeat 20 {
+            ubyte fd = open_cmd("ping")
+            if fd == socket.INVALID_SOCKET
+                return FAIL
+            ubyte h = socket.sock_handle[fd]
+            if h < lo
+                lo = h
+            if h > hi
+                hi = h
+            if strings.compare(line, iso:"PONG") != 0 {
+                det("got ")
+                det_ascii(line)
+                return FAIL
+            }
+            if not socket.close(fd) {
+                det("close: ")
+                det_errno()
+                return FAIL
+            }
+        }
+        det("handles ")
+        detn(lo)
+        det("-")
+        detn(hi)
+        return PASS
+    }
+
+    ; server aborts with RST: recv must end, not hang
+    sub t_reset() -> ubyte {
+        ubyte fd = open_ok("reset")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword n = socket.recv_wait(fd, rxbuf, 100)
+        if n == 0 {
+            det("eof")
+            return PASS
+        }
+        if n == socket.SOCKET_ERROR and socket.errno != socket.ETIMEDOUT {
+            det_errno()
+            det(" ")
+            det_ascii(socket.driver_status())
+            return PASS
+        }
+        det("recv ")
+        detn(n)
+        det(" ")
+        det_errno()
+        det(" ")
+        det_ascii(socket.driver_status())
+        return FAIL
+    }
+
+    uword[] udp_sizes = [1, 12, 512, 892]
+
+    sub t_udp() -> ubyte {
+        ubyte fd = socket.create(socket.SOCK_DGRAM)
+        if not socket.connect(fd, cfg.server, cfg.port) {
+            det("connect: ")
+            det_errno()
+            return FAIL
+        }
+        ubyte i
+        ubyte lost = 0
+        for i in 0 to len(udp_sizes) - 1 {
+            uword size = udp_sizes[i]
+            bool ok = false
+            repeat 3 {
+                if socket.send(fd, txbuf, size) != size {
+                    det("send ")
+                    detn(size)
+                    det(": ")
+                    det_errno()
+                    return FAIL
+                }
+                uword n = socket.recv_wait(fd, rxbuf, socket.MAX_RECV)
+                if n == size {
+                    chk_pat = 0
+                    chk_errors = 0
+                    check_pattern(rxbuf, n)
+                    if chk_errors == 0 {
+                        ok = true
+                        break
+                    }
+                }
+                lost++
+            }
+            if not ok {
+                det("size ")
+                detn(size)
+                det(" no echo ")
+                det_errno()
+                return FAIL
+            }
+        }
+        det("4 sizes, retries ")
+        detn(lost)
+        return PASS
+    }
+
+    ; send and receive at the same time through the echo service
+    sub t_bidir(uword total) -> ubyte {
+        const uword WINDOW = 1024       ; bytes in flight at most
+        ubyte fd = open_ok("echo")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword sent = 0
+        uword got = 0
+        chk_pat = 0
+        chk_errors = 0
+        uword t0 = cbm.RDTIM16()
+        uword last = t0
+        while got < total {
+            if sent < total and sent - got < WINDOW {
+                uword chunk = min_uw(min_uw(total - sent, 512), WINDOW - (sent - got))
+                uword s = socket.send(fd, tx_at(sent), chunk)
+                if s == socket.SOCKET_ERROR {
+                    det("send: ")
+                    det_errno()
+                    return FAIL
+                }
+                sent += s
+            }
+            uword n = socket.recv(fd, rxbuf, socket.MAX_RECV)
+            if n == socket.SOCKET_ERROR {
+                if socket.errno != socket.EWOULDBLOCK {
+                    det("recv: ")
+                    det_errno()
+                    return FAIL
+                }
+                if cbm.RDTIM16() - last > socket.timeout {
+                    det("stalled at ")
+                    detn(got)
+                    return FAIL
+                }
+            } else if n == 0 {
+                det("closed at ")
+                detn(got)
+                return FAIL
+            } else {
+                check_pattern(rxbuf, n)
+                got += n
+                last = cbm.RDTIM16()
+            }
+        }
+        uword jiffies = cbm.RDTIM16() - t0
+        det_rate(sent + got, jiffies)
+        if chk_errors != 0 {
+            det(" bad ")
+            detn(chk_errors)
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; listen, have the server connect back, accept
+    sub t_listen() -> ubyte {
+        uword port = cfg.port + 2
+        ubyte lfd = socket.create(socket.SOCK_STREAM)
+        if not socket.listen(lfd, port) {
+            det_errno()
+            det(" ")
+            det_ascii(socket.driver_status())
+            if socket.errno == socket.EOPNOTSUPP
+                return SKIP
+            return FAIL
+        }
+        ubyte cfd = open_ok(cmd_num("connectback", port))
+        if cfd == socket.INVALID_SOCKET
+            return FAIL
+        uword t0 = cbm.RDTIM16()
+        ubyte fd
+        repeat {
+            fd = socket.accept(lfd)
+            if fd != socket.INVALID_SOCKET
+                break
+            if socket.errno != socket.EWOULDBLOCK {
+                det("accept: ")
+                det_errno()
+                return FAIL
+            }
+            if cbm.RDTIM16() - t0 > 10 * 60 {
+                det("no connection")
+                return FAIL
+            }
+        }
+        if socket.recv_line(fd, line, len(line) - 1) == socket.SOCKET_ERROR {
+            det("no hello: ")
+            det_errno()
+            return FAIL
+        }
+        det_ascii(line)
+        if not strings.startswith(line, iso:"HELLO")
+            return FAIL
+        return PASS
+    }
+}

@@ -16,3 +16,5 @@ prog8lib-*/
 uci_docs/
 # save files
 save/
+# python bytecode
+__pycache__/

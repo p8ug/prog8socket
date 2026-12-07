@@ -10,7 +10,7 @@
 %import textio
 
 ; local modules
-%import socket_uci
+%import net_platform
 %import nk_platform
 
 main {
@@ -98,8 +98,9 @@ main {
             sys.exit(1)
         }
 
-        if not net.load() {
-            txt.print("Network library load failed.")
+        if not socket.init() {
+            txt.print("Network init failed: ")
+            txt.print(socket.strerror(socket.errno))
             txt.nl()
 ;            txt.print("Try: LOAD\"NET.BIN\" manually.")
 ;            txt.nl()
@@ -190,16 +191,12 @@ main {
             txt.nl()
         }
 
-        ; configure sockaddr0
-        socket.sockaddr0.addr = host
-        socket.sockaddr0.port = port
-
         ; create a socket
-        sockfd = socket.create()
+        sockfd = socket.create(socket.SOCK_STREAM)
 
         ; debug
         txt.print("connecting to: ")
-        txt.print(socket.sockaddr0.addr)
+        txt.print(host)
         txt.chrout(':')
         txt.print_uw(port)
         txt.nl()
@@ -218,15 +215,13 @@ main {
         ; append :filesize to this line
         fixup_file(source, filesize)
 
-        ; connect to host/port in sockaddr
-        uword handle = socket.connect(sockfd)
-        if handle == net.NET_ERROR {
+        ; connect to host/port
+        if not socket.connect(sockfd, host, port) {
             txt.print("connection failed: ")
-            txt.print(socket.status(sockfd))
+            txt.print(socket.strerror(socket.errno))
             txt.nl()
             sys.exit(1)
         }
-        sockfd = lsb(handle)
         txt.print("connected\n")
 
         txt.print("sending data\n")
@@ -247,7 +242,7 @@ main {
         void socket.send_byte(sockfd, $0a)
         ; void socket.send(sockfd, filebuf, filesize)
         txt.print("sent bytes: ")
-        txt.print_uw(socket.send_chunks(sockfd, filebuf, filesize))
+        txt.print_uw(socket.send_all(sockfd, filebuf, filesize))
         txt.nl()
         void socket.send_byte(sockfd, $0a)
 
@@ -294,7 +289,7 @@ main {
             
             ; void socket.send(0, filebuf, filesize)
             txt.print("sent bytes: ")
-            txt.print_uw(socket.send_chunks(sockfd, filebuf, filesize))
+            txt.print_uw(socket.send_all(sockfd, filebuf, filesize))
             txt.nl()
             void socket.send_byte(sockfd, $0a)
 
@@ -572,33 +567,35 @@ main {
 
     sub getdata() {
         uword bytes_read
-        uword idle = 0
+        ; allow ~15s for the compile, then ~4s between chunks.
+        ; (time based: on some firmware an empty read takes 40 ms)
+        uword limit = 15 * 60
+        uword last = cbm.RDTIM16()
 
         ; poll data loop (until server disconnects)
         repeat {
-            bytes_read = socket.recv(sockfd, socket.MAX_READ)
-            if bytes_read == 0 or bytes_read == net.NET_CLOSED or bytes_read == net.NET_ERROR
-                break
-            if bytes_read == net.NET_NODATA {
-                idle++
-                ; allow ~15s for the compile, then ~4s between chunks
-                if (recvsize == 0 and idle == 900) or (recvsize != 0 and idle == 250)
-                    break
-                sys.wait(1)
-                continue
-            }
-            idle = 0
-            if recvsize + bytes_read > recvbufsize {
+            ; keep one byte spare so a full buffer can be told apart
+            uword room = recvbufsize - 1 - recvsize
+            if room == 0 {
                 txt.print("receive buffer full\n")
-                ;debug
-                txt.nl()
-                txt.print_uwhex(&recvbuf + recvsize, true)
-                txt.nl()
                 recvfull = true
                 break
             }
-            sys.memcopy(net.uii_data+2, recvbuf + recvsize, bytes_read)
+            bytes_read = socket.recv(sockfd, recvbuf + recvsize, room)
+            if bytes_read == socket.SOCKET_ERROR {
+                if socket.errno != socket.EWOULDBLOCK
+                    break
+                if cbm.RDTIM16() - last >= limit
+                    break
+                sys.waitvsync()
+                continue
+            }
+            ; zero: the server closed the connection
+            if bytes_read == 0
+                break
             recvsize += bytes_read
+            last = cbm.RDTIM16()
+            limit = 4 * 60
         }
     }
 

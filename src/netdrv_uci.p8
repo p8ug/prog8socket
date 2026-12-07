@@ -1,394 +1,533 @@
-%import strings
-%import textio
-%import lib
+;
+; Ultimate Command Interface (UCI) driver, network target.
+;
+; Hardware layer for the Commodore 64 Ultimate, Ultimate 64 and
+; Ultimate-II+.  Reference: uci_docs/ (Command Interface Register API v1.1,
+; UCI Network Target v1.0) and the firmware source network_target.cc.
+;
+; Every command is one complete transaction in uci.command():
+;   bring the interface to idle, write the command, push it, wait for the
+;   reply (with a timeout that aborts the command), read the data and status
+;   queues (following Data More blocks) and acknowledge.
+;
+; After a command returns:
+;   uci.data          reply data, uci.data_len bytes (null terminated)
+;   uci.status        reply status text, null terminated ("00,OK")
+;   uci.status_code   the two digit status number, 0 = OK, or one of
+;                     STATUS_TIMEOUT / STATUS_PROTOCOL / STATUS_NONE
+;   uci.status_errno  the number after the ':' in the status text, or 0
+;                     ("02,NO DATA: 11" -> code 2, errno 11)
+;
+; This module knows nothing about sockets; socket_uci.p8 builds the
+; portable socket API on top of it.
+;
 
-net {
+%import strings
+
+uci {
     %option ignore_unused
 
-    ; user friendly messages
-    sub msg() {
-        str load_ok      = "uci found.\n"
-        str load_fail    = "uci not found\n"
-    }
+    ; registers
+    &ubyte control_reg      = $df1c     ; write
+    &ubyte status_reg       = $df1c     ; read
+    &ubyte cmd_data_reg     = $df1d     ; write
+    &ubyte id_reg           = $df1d     ; read
+    &ubyte resp_data_reg    = $df1e     ; read
+    &ubyte status_data_reg  = $df1f     ; read
 
-    ; just return detect status.
-    sub load() -> bool {
-        return detect()
-    }
+    ; control register bits (write only: never read-modify-write $df1c,
+    ; reading it returns the status register)
+    const ubyte CTL_PUSH_CMD    = $01
+    const ubyte CTL_DATA_ACC    = $02
+    const ubyte CTL_ABORT       = $04
+    const ubyte CTL_CLR_ERR     = $08
 
-    const ubyte NET_CMD_GET_INTERFACE_COUNT = $02
-    const ubyte NET_CMD_GET_IP_ADDRESS      = $05
-    const ubyte NET_CMD_TCP_SOCKET_CONNECT  = $07
-    const ubyte NET_CMD_UDP_SOCKET_CONNECT  = $08
-    const ubyte NET_CMD_SOCKET_CLOSE        = $09
-    const ubyte NET_CMD_SOCKET_READ         = $10
-    const ubyte NET_CMD_SOCKET_WRITE        = $11
+    ; status register bits (read)
+    const ubyte ST_CMD_BUSY     = $01
+    const ubyte ST_DATA_ACC     = $02
+    const ubyte ST_ABORT_P      = $04
+    const ubyte ST_ERROR        = $08
+    const ubyte ST_STATE        = $30
+    const ubyte ST_STAT_AV      = $40
+    const ubyte ST_DATA_AV      = $80
 
+    ; protocol states: status_reg & ST_STATE
+    const ubyte STATE_IDLE      = $00
+    const ubyte STATE_BUSY      = $10
+    const ubyte STATE_DATA_LAST = $20   ; bit 5 set means "a reply is ready"
+    const ubyte STATE_DATA_MORE = $30
+
+    ; targets
     const ubyte TARGET_NETWORK  = $03
+
+    ; network target commands
+    const ubyte NET_CMD_IDENTIFY            = $01
+    const ubyte NET_CMD_GET_INTERFACE_COUNT = $02
+    const ubyte NET_CMD_GET_NETADDR         = $04
+    const ubyte NET_CMD_GET_IPADDR          = $05
+    const ubyte NET_CMD_OPEN_TCP            = $07
+    const ubyte NET_CMD_OPEN_UDP            = $08
+    const ubyte NET_CMD_CLOSE_SOCKET        = $09
+    const ubyte NET_CMD_READ_SOCKET         = $10
+    const ubyte NET_CMD_WRITE_SOCKET        = $11
+    ; listener commands: used by ultimate_lib.c, not in the upstream
+    ; firmware.  Firmware without them answers with an error status.
+    const ubyte NET_CMD_LISTENER_START      = $12
+    const ubyte NET_CMD_LISTENER_STOP       = $13
+    const ubyte NET_CMD_GET_LISTENER_STATE  = $14
+    const ubyte NET_CMD_GET_LISTENER_SOCKET = $15
+
+    ; listener states (NET_CMD_GET_LISTENER_STATE)
+    const ubyte LISTENER_IDLE       = 0
+    const ubyte LISTENER_LISTENING  = 1
+    const ubyte LISTENER_CONNECTED  = 2
+    const ubyte LISTENER_BIND_ERROR = 3
+    const ubyte LISTENER_PORT_IN_USE = 4
+
+    ; queue sizes (Command Interface v1.1)
+    const uword CMD_QUEUE_SZ    = 896
     const uword DATA_QUEUE_SZ   = 896
     const uword STATUS_QUEUE_SZ = 256
-    ; max readdata() size
-    const uword MAX_SOCKET_READ = DATA_QUEUE_SZ - 4
 
-    ; registers
-    &ubyte control_reg      = $df1c
-    &ubyte status_reg       = $df1c
-    &ubyte cmd_data_reg     = $df1d
-    &ubyte id_reg           = $df1d
-    &ubyte recv_data_reg    = $df1e
-    &ubyte status_data_reg  = $df1f
+    ; largest WRITE_SOCKET payload: the command queue less target, command, handle
+    const uword MAX_WRITE       = CMD_QUEUE_SZ - 3
+    ; largest READ_SOCKET request that fits one reply block with its 2 byte
+    ; header, with the margin ultimate_lib.c uses
+    const uword MAX_READ        = DATA_QUEUE_SZ - 4
 
-    ; command register (write)
-    const ubyte CMD_CLR_ERR             = 8   ; bit 3
-    const ubyte CMD_ABORT               = 4   ; bit 2
-    const ubyte CMD_DATA_ACK            = 2   ; bit 1
-    const ubyte CMD_PUSH_CMD            = 1   ; bit 0
+    ; status codes that are not the firmware's
+    const ubyte STATUS_PROTOCOL = $fd   ; interface would not take the command
+    const ubyte STATUS_TIMEOUT  = $fe   ; no reply in time, command aborted
+    const ubyte STATUS_NONE     = $ff   ; reply carried no status text
 
-    ; status register (read)
-    const ubyte STAT_DATAWAITING        = 128 ; bit 7
-    const ubyte STAT_STATUSDATAWAITING  = 64  ; bit 6
-    const ubyte STAT_STATE1             = 32  ; bit 5
-    const ubyte STAT_STATE0             = 16  ; bit 4
-    const ubyte STAT_ERROR              = 8   ; bit 3
-    const ubyte STAT_ABORT_PENDING      = 4   ; bit 2
-    const ubyte STAT_DATA_ACK           = 2   ; bit 1
-    const ubyte STAT_CMD_BUSY           = 1   ; bit 0
-    ; state1/0 bits:
-    ; 00: Idle
-    ; 01: Command Busy
-    ; 10: Data Last
-    ; 11: Data More
-    const ubyte STATE_IS_IDLE           = $00
-    const ubyte STATE_IS_CMD_BUSY       = $10
-    const ubyte STATE_IS_DATA_LAST      = $20
-    const ubyte STATE_IS_DATA_MORE      = $30
+    ; firmware status codes, network target
+    const ubyte S_OK            = 0
+    const ubyte S_CLOSED        = 1     ; READ: connection closed by host
+    const ubyte S_NO_DATA       = 2     ; READ: nothing queued yet (not an error)
+    const ubyte S_TRUNCATED     = 4     ; READ: datagram truncated
+    const ubyte S_CONNECT_ERROR = 11    ; OPEN: connect failed, errno follows
+    const ubyte S_SEND_ERROR    = 12    ; WRITE / CLOSE failed, errno follows
+    const ubyte S_UNKNOWN_CMD   = 21    ; command not in this firmware
+    const ubyte S_INVALID       = 81    ; invalid params
+    const ubyte S_OUT_OF_RANGE  = 82
+    const ubyte S_NO_INTERFACE  = 83
+    const ubyte S_UNRESOLVED    = 84    ; DNS lookup failed
+    const ubyte S_NO_SOCKET     = 85    ; out of sockets
+    const ubyte S_INTERNAL      = 86
+    const ubyte S_PORT_IN_USE   = 89
 
-    ; error
-    const uword NET_CLOSED              = $fffd
-    const uword NET_ERROR               = $fffe
-    const uword NET_NODATA              = $ffff
+    ; reply buffers.  The data buffer holds the largest READ the firmware
+    ; accepts (1472) plus the header, for firmware that sends Data More blocks.
+    const uword DATA_BUF_SZ     = 1536
+    uword data      = memory("uci_data", DATA_BUF_SZ, 256)
+    uword status    = memory("uci_status", STATUS_QUEUE_SZ, 256)
+    uword cmdbuf    = memory("uci_cmd", 256, 256)
 
-    ; global variables
-    uword uii_cmdbuf = memory("uiicmd", 256, 256)
-    uword uii_data = memory("uiidata", DATA_QUEUE_SZ * 2, 256)
-    uword uii_status = memory("uiistatus", STATUS_QUEUE_SZ, 256)
-    ubyte uii_target
-    ubyte savetarget
+    uword data_len
+    ubyte status_len
 
-    ; abort anything in process
-    sub abort() {
-        ; request abort
-        control_reg = CMD_ABORT
-        ; if we are good return immediately.
-        if isclear() return
+    ; READ_SOCKET straight into the caller's buffer: when payload_dest is set,
+    ; reply bytes after the 2 byte header go there (payload_len of at most
+    ; payload_room) instead of into data
+    uword payload_dest
+    uword payload_room
+    uword payload_len
+    ubyte status_code
+    uword status_errno
 
-        ; give the Ultimate software a few ms to respond
-        repeat 20 {
-            sys.wait(1)
-            if isclear() break
-        }
-    }
+    ; jiffies to wait for a reply before the command is aborted.  OPEN may
+    ; take long (DNS, connecting to a host that does not answer).
+    uword timeout   = 20 * 60
 
-    ; acknowledge received data
-    sub accept() {
-        uword timeout = 0
-        ; acknowledge we have read the data
-        control_reg = CMD_DATA_ACK
-        while (status_reg & STAT_DATA_ACK) != 0 {
-            timeout++
-            if timeout == 5000 break
-        }
-    }
+    ; diagnostic counters
+    uword count_commands
+    uword count_timeouts
+    uword count_retries
+    uword count_recoveries
+    uword count_dropped     ; reply bytes that did not fit the data buffer
 
-    ; try to detect uci
+    ; ------------------------------------------------------------------
+    ; interface level
+    ; ------------------------------------------------------------------
+
+    ; check for the command interface and bring it to idle
     sub detect() -> bool {
-        bool found = false
+        ; $C9, or $49 while an interrupt is pending
+        if (id_reg & $7f) != $49
+            return false
+        return recover()
+    }
 
-        if (id_reg & $7f) == $49 {
-            abort()
-            found = true
+    sub state() -> ubyte {
+        return status_reg & ST_STATE
+    }
+
+    ; Bring the interface back to idle: accept a reply nobody read, abort a
+    ; command still running, clear the error flag.  Returns true when idle.
+    sub recover() -> bool {
+        ubyte st
+        repeat 8 {
+            st = status_reg
+            if (st & (ST_STATE | ST_ABORT_P)) == 0 {
+                if (st & ST_ERROR) != 0
+                    control_reg = CTL_CLR_ERR
+                return true
+            }
+            count_recoveries++
+            if (st & ST_STATE) >= STATE_DATA_LAST {
+                ; a reply is waiting: accepting it also flushes the queues
+                control_reg = CTL_DATA_ACC
+            } else if (st & ST_ABORT_P) == 0 {
+                ; command busy: ask the firmware to abort it
+                control_reg = CTL_ABORT
+            }
+            ; the firmware polls the abort flag: give it up to half a second
+            uword t0 = cbm.RDTIM16()
+            while cbm.RDTIM16() - t0 < 30 {
+                st = status_reg
+                if (st & ST_ABORT_P) == 0 and (st & ST_STATE) != STATE_BUSY
+                    break
+            }
         }
-        return found
+        st = status_reg
+        if (st & ST_ERROR) != 0
+            control_reg = CTL_CLR_ERR
+        return (st & (ST_STATE | ST_ABORT_P)) == 0
     }
 
-    ; check for cmd_busy condition
-    sub isbusy() -> bool {
-        return ((status_reg & (STAT_STATE0|STAT_STATE1)) == STATE_IS_CMD_BUSY)
-    }
+    ; Run one command.  hdr/hlen: target, command and parameter bytes;
+    ; payload/plen: more bytes sent straight after them (plen may be 0).
+    ; Returns true when a reply arrived: look at status_code for the result.
+    ; Returns false on a timeout or when the interface refused the command.
+    sub command(uword hdr, ubyte hlen, uword payload, uword plen) -> bool {
+        data_len = 0
+        status_len = 0
+        @(data) = 0
+        @(status) = 0
+        status_code = STATUS_PROTOCOL
+        status_errno = 0
+        count_commands++
 
-    ; check for no abort pending flag and state is idle
-    sub isclear() -> bool {
-        return status_reg & STAT_ABORT_PENDING == $00 and isidle()
-    }
-
-    ; check if we have state of data last
-    sub isdatalast() -> bool {
-        return ((status_reg & (STAT_STATE0|STAT_STATE1)) == STATE_IS_DATA_LAST)
-    }
-
-    ; check if we have state of data more
-    sub isdatamore() -> bool {
-        return ((status_reg & (STAT_STATE0|STAT_STATE1)) == STATE_IS_DATA_MORE)
-    }
-
-    ; check if we have data available
-    sub isdatawaiting() -> bool {
-        return ((status_reg & STAT_DATAWAITING) == STAT_DATAWAITING)
-    }
-
-    ; check for an error
-    sub iserror() -> bool {
-        return ((status_reg & STAT_ERROR) == STAT_ERROR)
-    }
-
-    ; check for state machine bits to both be off
-    sub isidle() -> bool {
-        return status_reg & (STAT_STATE0|STAT_STATE1) == STATE_IS_IDLE
-    }
-
-    ; check if we have status data available
-    sub isstatusdatawaiting() -> bool {
-        return ((status_reg & STAT_STATUSDATAWAITING) == STAT_STATUSDATAWAITING)
-    }
-
-    ; read data
-    ; can read up to data_queue_sz (896)
-    sub readdata() -> uword {
-        uword i = 0
-
-        ; avoid reading past the buffer size
-        while isdatawaiting() and i < DATA_QUEUE_SZ {
-            uii_data[i] = recv_data_reg
-            i++
+        if (status_reg & (ST_STATE | ST_ABORT_P | ST_ERROR)) != 0 {
+            if not recover()
+                return false
         }
-        uii_data[i] = 0
-        return i
-    }
 
-    ; read status data
-    sub readstatus() -> ubyte {
-        ubyte i = 0
-
-        while isstatusdatawaiting() {
-            uii_status[i] = status_data_reg
-            i++
-            ; truncate at last possible byte of buffer
-            if i==255 break
+        ubyte tries = 0
+        repeat {
+            write_bytes(hdr, hlen)
+            if plen != 0
+                write_bytes(payload, plen)
+            control_reg = CTL_PUSH_CMD
+            if (status_reg & ST_ERROR) == 0
+                break
+            ; pushed while not idle: clear, recover and send it again
+            control_reg = CTL_CLR_ERR
+            count_retries++
+            tries++
+            if tries == 3
+                return false
+            void recover()
         }
-        uii_status[i] = 0
-        return i
-    }
 
-    ; set target of the commands
-    sub settarget(ubyte target) {
-        uii_target = target
-    }
-
-    ; check if command succeeded
-    sub success() -> bool {
-        return (uii_status[0] == '0') and (uii_status[1] == '0')
-    }
-
-    ; send the command
-    sub sendcommand(uword buffer, ubyte count) -> bool {
-        bool cmdsent = false
-        ubyte i
-
-        buffer[0] = uii_target
-
-        ; make sure the state machine is idle before sending a command
-        if not isidle() {
-            ubyte tries = 0
-            while not isclear() {
-                if isdatamore() or isdatalast() {
-                    void readdata()
-                    void readstatus()
-                    accept()
-                } else {
-                    abort()
+        uword t0 = cbm.RDTIM16()
+        repeat {
+            ; wait for Data Last or Data More
+            while (status_reg & STATE_DATA_LAST) == 0 {
+                if cbm.RDTIM16() - t0 >= timeout {
+                    count_timeouts++
+                    void recover()
+                    status_code = STATUS_TIMEOUT
+                    return false
                 }
-                tries++
-                if tries == 10
-                    return false
             }
+            read_data()
+            read_status()
+            if (status_reg & ST_STATE) != STATE_DATA_MORE
+                break
+            ; more blocks follow: accept this one and wait for the next
+            control_reg = CTL_DATA_ACC
+            t0 = cbm.RDTIM16()
         }
-
-        ubyte retries = 0
-        while not cmdsent {
-            i = 0
-            repeat count {
-                cmd_data_reg = buffer[i]
-                i++
-            }
-
-            ; send push command
-            control_reg = CMD_PUSH_CMD
-
-            if iserror() {
-                control_reg = CMD_CLR_ERR
-                retries++
-                if retries == 3
-                    return false
-            } else {
-                while isbusy() {}
-                cmdsent = true
-            }
-        }
-        return cmdsent
+        control_reg = CTL_DATA_ACC
+        ; the interface should be idle again almost at once
+        ubyte spin = 200
+        while (status_reg & ST_STATE) != STATE_IDLE and spin != 0
+            spin--
+        parse_status()
+        return true
     }
 
-    ; connect via tcp or udp
-    sub connect(str host, uword port, ubyte cmd) -> uword {
-        ubyte size = strings.length(host)
-        ; catch hostname size that won't fit uii_cmdbuf
-        if size > 250 return NET_ERROR
+    sub write_bytes(uword ptr, uword count) {
+        if count != 0
+            write_block(ptr, count)
+    }
 
-        savetarget = uii_target
+    ; append the waiting reply data to data[data_len], or with payload_dest
+    ; set: the header to data and the rest to payload_dest[payload_len]
+    sub read_data() {
+        ubyte @shared junk
+        uword endptr
+        if payload_dest != 0 {
+            if data_len < 2 {
+                endptr = read_block(data + data_len, 2 - data_len)
+                data_len = endptr - data
+                @(endptr) = 0
+            }
+            if data_len == 2 {
+                endptr = read_block(payload_dest + payload_len, payload_room - payload_len)
+                payload_len = endptr - payload_dest
+            }
+            while (status_reg & ST_DATA_AV) != 0 {
+                junk = resp_data_reg
+                count_dropped++
+            }
+            return
+        }
+        endptr = read_block(data + data_len, DATA_BUF_SZ - 1 - data_len)
+        ; whatever did not fit the buffer is read and dropped
+        while (status_reg & ST_DATA_AV) != 0 {
+            junk = resp_data_reg
+            count_dropped++
+        }
+        @(endptr) = 0
+        data_len = endptr - data
+    }
 
-        uii_cmdbuf[0] = $00
-        uii_cmdbuf[1] = cmd
-        uii_cmdbuf[2] = lsb(port)
-        uii_cmdbuf[3] = msb(port)
+    ; Write count bytes from ptr to the command data register ($df1d).
+    ; count must not be 0.
+    asmsub write_block(uword ptr @R0, uword count @R1) clobbers(A, X, Y) {
+        %asm {{
+        lda  cx16.r0L
+        sta  P8ZP_SCRATCH_W1
+        lda  cx16.r0H
+        sta  P8ZP_SCRATCH_W1+1
+        ldy  #0
+        ldx  cx16.r1L           ; X counts the low byte down,
+        beq  _loop              ; r1H the passes of the X loop
+        inc  cx16.r1H
+_loop   lda  (P8ZP_SCRATCH_W1),y
+        sta  $df1d              ; command data register
+        iny
+        bne  +
+        inc  P8ZP_SCRATCH_W1+1
++       dex
+        bne  _loop
+        dec  cx16.r1H
+        bne  _loop
+        rts
+        }}
+    }
 
-        ubyte i = 0
-        repeat size {
-            uii_cmdbuf[i+4] = host[i]
+    ; Read response data ($df1e) into ptr while DATA_AV (bit 7 of $df1c) is
+    ; set, at most max bytes.  Returns the pointer after the last byte.
+    asmsub read_block(uword ptr @R0, uword max @R1) clobbers(X) -> uword @AY {
+        %asm {{
+        lda  cx16.r0L
+        sta  P8ZP_SCRATCH_W1
+        lda  cx16.r0H
+        sta  P8ZP_SCRATCH_W1+1
+        ldy  #0
+        ldx  cx16.r1L
+        beq  +
+        inc  cx16.r1H
++       lda  cx16.r1H
+        beq  _done              ; max is 0
+_loop   bit  $df1c              ; N = DATA_AV
+        bpl  _done
+        lda  $df1e              ; response data register
+        sta  (P8ZP_SCRATCH_W1),y
+        iny
+        bne  +
+        inc  P8ZP_SCRATCH_W1+1
++       dex
+        bne  _loop
+        dec  cx16.r1H
+        bne  _loop
+_done   tya                     ; return P8ZP_SCRATCH_W1 + Y
+        clc
+        adc  P8ZP_SCRATCH_W1
+        pha
+        lda  P8ZP_SCRATCH_W1+1
+        adc  #0
+        tay
+        pla
+        rts
+        }}
+    }
+
+    ; append the waiting status text to status[status_len]
+    sub read_status() {
+        ubyte @shared junk
+        while (status_reg & ST_STAT_AV) != 0 {
+            if status_len < STATUS_QUEUE_SZ - 1 {
+                status[status_len] = status_data_reg
+                status_len++
+            } else {
+                junk = status_data_reg
+            }
+        }
+        status[status_len] = 0
+    }
+
+    ; "NN,TEXT[: ERRNO]" -> status_code, status_errno
+    sub parse_status() {
+        status_code = STATUS_NONE
+        status_errno = 0
+        if status_len < 2
+            return
+        ubyte d0 = status[0] - '0'
+        ubyte d1 = status[1] - '0'
+        if d0 > 9 or d1 > 9
+            return
+        status_code = d0 * 10 + d1
+        ubyte i = 2
+        while i < status_len and status[i] != ':'
+            i++
+        i++
+        while i < status_len and status[i] == ' '
+            i++
+        while i < status_len {
+            ubyte d = status[i] - '0'
+            if d > 9
+                break
+            status_errno = status_errno * 10 + d
             i++
         }
-        uii_cmdbuf[i+4] = $00
-
-        ; issue network command
-        settarget(TARGET_NETWORK)
-        if not sendcommand(uii_cmdbuf, size + 5) {
-            uii_target = savetarget
-            return NET_ERROR
-        }
-
-        uword n = readdata()
-        void readstatus()
-        accept()
-
-        ; restore previous target
-        uii_target = savetarget
-
-        if n == 0 or not success()
-            return NET_ERROR
-        return uii_data[0]
     }
 
-    ; connect via tcp
-    sub tcpconnect(str host, uword port) -> uword {
-        return connect(host, port, NET_CMD_TCP_SOCKET_CONNECT)
+    ; ------------------------------------------------------------------
+    ; network target commands
+    ; ------------------------------------------------------------------
+
+    ; network command with no or one parameter byte, true if status is OK
+    sub net_simple(ubyte cmd, ubyte arg, ubyte length) -> bool {
+        cmdbuf[0] = TARGET_NETWORK
+        cmdbuf[1] = cmd
+        cmdbuf[2] = arg
+        return command(cmdbuf, length, 0, 0) and status_code == S_OK
     }
 
-    sub socketclose(ubyte socketid) -> uword {
-        savetarget = uii_target
-
-        uii_cmdbuf[0] = $00
-        uii_cmdbuf[1] = NET_CMD_SOCKET_CLOSE
-        uii_cmdbuf[2] = socketid
-
-        ; issue network command
-        settarget(TARGET_NETWORK)
-        if not sendcommand(uii_cmdbuf, $03) {
-            uii_target = savetarget
-            return NET_ERROR
-        }
-
-        void readdata()
-        void readstatus()
-        accept()
-
-        ; restore previous target
-        uii_target = savetarget
-
-        if not success()
-            return NET_ERROR
+    ; identification string ("ULTIMATE-II NETWORK INTERFACE V1.0"), or 0
+    sub identify() -> uword {
+        if net_simple(NET_CMD_IDENTIFY, 0, 2)
+            return data
         return 0
     }
 
-    ; reads from socket into uii_data buffer
-    sub socketread(ubyte socketid, uword length) -> uword {
-        savetarget = uii_target
-
-        ; don't exceed UCI max data queue size
-        if length > MAX_SOCKET_READ {
-            length = MAX_SOCKET_READ
-        }
-
-        uii_cmdbuf[0] = $00
-        uii_cmdbuf[1] = NET_CMD_SOCKET_READ
-        uii_cmdbuf[2] = socketid
-        uii_cmdbuf[3] = lsb(length)
-        uii_cmdbuf[4] = msb(length)
-
-        ; issue network command
-        settarget(TARGET_NETWORK)
-        if not sendcommand(uii_cmdbuf, $05) {
-            uii_target = savetarget
-            return NET_ERROR
-        }
-
-        uword n = readdata()
-        void readstatus()
-        accept()
-        uii_target = savetarget
-
-        ; check whether the socket was closed first
-        ; before checking the header length
-        if uii_status[0] == '0' and uii_status[1] == '1'
-            return NET_CLOSED
-        ; no 2-byte length header means nothing read
-        ; return an error
-        if n < 2
-            return NET_ERROR
-        ; return amount of data read from first two bytes of buffer.
-        return mkword(uii_data[1], uii_data[0])
+    sub interface_count() -> ubyte {
+        if net_simple(NET_CMD_GET_INTERFACE_COUNT, 0, 2) and data_len != 0
+            return data[0]
+        return 0
     }
 
-    ; write length bytes from buff to socketid
-    ; max 252 bytes (255-3 bytes of uii_cmdbuf structure)
-    sub socketwrite(ubyte socketid, uword buff, ubyte length) -> uword {
-        savetarget = uii_target
-
-        ubyte i
-
-        uii_cmdbuf[0] = $00
-        uii_cmdbuf[1] = NET_CMD_SOCKET_WRITE
-        uii_cmdbuf[2] = socketid
-
-        ; check for zero length write attempt
-        if length == 0
-            return 0
-        ; cap at 252 bytes
-        if length > 252
-            length = 252
-        for i in 0 to length-1 {
-            uii_cmdbuf[i+3] = buff[i]
-        }
-
-        ; issue network command
-        settarget(TARGET_NETWORK)
-        if not sendcommand(uii_cmdbuf, $03 + length) {
-            uii_target = savetarget
-            return NET_ERROR
-        }
-
-        uword n = readdata()
-        void readstatus()
-        accept()
-
-        ; restore previous target
-        uii_target = savetarget
-
-        if n < 2 or not success()
-            return 0
-
-        return mkword(uii_data[1], uii_data[0])
+    ; data[0..3] = ip, data[4..7] = netmask, data[8..11] = gateway
+    sub get_ipaddr(ubyte iface) -> bool {
+        return net_simple(NET_CMD_GET_IPADDR, iface, 3) and data_len >= 12
     }
 
-    ; convenience function to write a null terminated string
-    sub socketwritestr(ubyte socketid, uword buff) {
-        void socketwrite(socketid, buff, strings.length(buff))
+    ; data[0..5] = MAC address
+    sub get_netaddr(ubyte iface) -> bool {
+        return net_simple(NET_CMD_GET_NETADDR, iface, 3) and data_len >= 6
+    }
+
+    ; OPEN_TCP or OPEN_UDP.  On success the socket handle is in data[0].
+    sub open_socket(ubyte cmd, uword host, uword port) -> bool {
+        ubyte length = strings.length(host)
+        if length > 250 {
+            status_code = S_INVALID
+            return false
+        }
+        cmdbuf[0] = TARGET_NETWORK
+        cmdbuf[1] = cmd
+        cmdbuf[2] = lsb(port)
+        cmdbuf[3] = msb(port)
+        sys.memcopy(host, cmdbuf + 4, length + 1)
+        return command(cmdbuf, length + 5, 0, 0) and status_code == S_OK and data_len != 0
+    }
+
+    sub close_socket(ubyte handle) -> bool {
+        return net_simple(NET_CMD_CLOSE_SOCKET, handle, 3)
+    }
+
+    ; READ_SOCKET.  Returns the length header: the number of bytes at data+2,
+    ; or $ffff when nothing came (look at status_code: S_NO_DATA, S_CLOSED...)
+    sub read_socket(ubyte handle, uword length) -> uword {
+        cmdbuf[0] = TARGET_NETWORK
+        cmdbuf[1] = NET_CMD_READ_SOCKET
+        cmdbuf[2] = handle
+        cmdbuf[3] = lsb(length)
+        cmdbuf[4] = msb(length)
+        if not command(cmdbuf, 5, 0, 0) or data_len < 2
+            return $ffff
+        uword n = mkword(data[1], data[0])
+        ; never report more than actually arrived
+        if n != $ffff and n > data_len - 2
+            n = data_len - 2
+        return n
+    }
+
+    ; READ_SOCKET of up to length bytes straight into dest.  Returns the
+    ; number of bytes stored at dest, or $ffff when nothing came (look at
+    ; status_code: S_NO_DATA, S_CLOSED...).
+    sub read_socket_into(ubyte handle, uword dest, uword length) -> uword {
+        cmdbuf[0] = TARGET_NETWORK
+        cmdbuf[1] = NET_CMD_READ_SOCKET
+        cmdbuf[2] = handle
+        cmdbuf[3] = lsb(length)
+        cmdbuf[4] = msb(length)
+        payload_dest = dest
+        payload_room = length
+        payload_len = 0
+        bool ok = command(cmdbuf, 5, 0, 0)
+        payload_dest = 0
+        if not ok or data_len < 2
+            return $ffff
+        uword n = mkword(data[1], data[0])
+        ; never report more than actually arrived
+        if n != $ffff and n > payload_len
+            n = payload_len
+        return n
+    }
+
+    ; WRITE_SOCKET of up to MAX_WRITE bytes.  Returns the number of bytes
+    ; sent, or $ffff on failure (look at status_code / status_errno).
+    sub write_socket(ubyte handle, uword buffer, uword length) -> uword {
+        cmdbuf[0] = TARGET_NETWORK
+        cmdbuf[1] = NET_CMD_WRITE_SOCKET
+        cmdbuf[2] = handle
+        if not command(cmdbuf, 3, buffer, length) or data_len < 2
+            return $ffff
+        if status_code != S_OK
+            return $ffff
+        return mkword(data[1], data[0])
+    }
+
+    ; --- listener (only on firmware that has these commands) ---
+
+    sub listener_start(uword port) -> bool {
+        cmdbuf[0] = TARGET_NETWORK
+        cmdbuf[1] = NET_CMD_LISTENER_START
+        cmdbuf[2] = lsb(port)
+        cmdbuf[3] = msb(port)
+        return command(cmdbuf, 4, 0, 0) and status_code == S_OK
+    }
+
+    sub listener_stop() -> bool {
+        return net_simple(NET_CMD_LISTENER_STOP, 0, 2)
+    }
+
+    ; LISTENER_* state, or $ff when the command failed
+    sub listener_state() -> ubyte {
+        if net_simple(NET_CMD_GET_LISTENER_STATE, 0, 2) and data_len != 0
+            return data[0]
+        return $ff
+    }
+
+    ; handle of the accepted connection, or $ff
+    sub listener_socket() -> ubyte {
+        if net_simple(NET_CMD_GET_LISTENER_SOCKET, 0, 2) and data_len != 0
+            return data[0]
+        return $ff
     }
 }

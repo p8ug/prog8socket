@@ -1,211 +1,321 @@
 ;
-; Minimalist socket module
-; Uses libnet_uci which currently supports:
-;   - Ultimate64 & 1541 Ultimate II+ command interface (UCI)
-;     (see: https://github.com/GideonZ/1541u-documentation/blob/master/command_interface.rst )
+; Socket library: driver for the Ultimate Command Interface (UCI)
+; network target (Commodore 64 Ultimate, Ultimate 64, Ultimate-II+).
 ;
-; Up to N sockets can be used in theory, but NOT YET.
-; Only socket 0 is currently supported.
+; The API is described in socket_base.p8, which is merged into this block.
+; Hardware access is in netdrv_uci.p8 (block 'uci').
+;
+; UCI specifics:
+;   - the firmware resolves host names itself during connect()
+;   - recv() reads straight into the caller's buffer
+;   - a TCP socket whose peer closed is closed by the firmware itself when
+;     the read reports it (status 01); close() takes that into account
+;   - listen()/accept() use the listener commands $12-$15, which only some
+;     firmware has; elsewhere listen() fails with EOPNOTSUPP
 ;
 
-%import strings
-
-; hardware layer
+%import socket_base
 %import netdrv_uci
 
-;
-; Berkeley Sockets (partial) compatibility layer.
-;
 socket {
     %option ignore_unused
 
-    ; max we can read at once without emptying buffer
-    const uword MAX_READ = net.MAX_SOCKET_READ
+    str driver_name = "uci"
 
-    ; sockaddr structure for socket 0.
-    ; port = port number as unsigned integer
-    ; addr = pointer to string of ip or hostname
-    sub sockaddr0() {
-        uword port
-        uword addr
-    }
+    ; largest single send() / recv()
+    const uword MAX_SEND = uci.MAX_WRITE
+    const uword MAX_RECV = uci.MAX_READ
 
-    ; create / allocate a new socket
-    ; (berkeley calls this 'socket()' but it conflicts with the block)
-    ; int socket(int domain, int type, int protocol);
-    ; domain = AF_INET/PF_INET
-    ; type = SOCK_STREAM (tcp) / SOCK_DGRAM (udp)
-    ; protocol = 0
-    sub create() -> ubyte {
-        ; always return socket 0 for now
-        ; in the future we could look through a list for what is free.
-        return 0
-    }
+    str info_buffer = "?" * 64
 
-    ; associate a socket id/number with a socket structure (ip/port)
-    ;int bind(int s, const struct sockaddr *addr, socklen_t addrlen);
-    sub bind(ubyte sockfd, ubyte sockaddrnum) {
-        ; currently do nothing. (sockfd 0 is sockaddr0 for now)
-    }
-
-    ; server side puts tcp socket in listening state.
-    ;int listen(int s, int backlog);
-    sub listen() {
-    }
-
-    ; client assigns local port and attempts tcp connection
-    ;int connect(int s, const struct sockaddr *name, socklen_t namelen);
-    sub connect(ubyte sockfd) -> uword {
-        return net.tcpconnect(socket.sockaddr0.addr, socket.sockaddr0.port)
-    }
-
-    ; server side accepts incoming request creating new socket
-    ;int accept(int s, struct sockaddr *addr, socklen_t *addrlen);
-    sub accept() {
-    }
-
-    ; send data on a tcp socket
-    alias send = socket.send_chunks
-    ;sub sendXX(ubyte sock, uword buf, uword size) -> uword {
-;    sub send(ubyte sockfd, uword buff, uword size) -> uword {
-;        return send_chunks(sockfd, buff, size)
-;    }
-
-    ; send in small chunks as UCI buffers are limited to 1 page?
-    ; limit chunk size to 252 bytes
-    const ubyte chunk_size = 252
-    sub send_chunks(ubyte sockfd, uword buf, uword size) -> uword {
-        uword sent_bytes = 0
-        uword bufptr = buf
-        uword send_size = chunk_size
-        uword sent = 0
-
-        while size > (sent_bytes + chunk_size)  {
-            bufptr = buf + sent_bytes
-            sent = net.socketwrite(sockfd, bufptr, send_size as ubyte)
-            if sent == 0 or sent == net.NET_ERROR
-                return sent_bytes
-            sent_bytes += sent
+    ; detect the command interface
+    sub init() -> bool {
+        if not uci.detect() {
+            errno = ENODEV
+            return false
         }
-        ; send remaining bytes
-        send_size = size - sent_bytes
-        bufptr = buf + sent_bytes
-        sent = net.socketwrite(sockfd, bufptr, send_size as ubyte)
-        if sent != net.NET_ERROR
-            sent_bytes += sent
-        return sent_bytes
+        errno = EOK
+        return true
     }
 
-    ; convenience function to write a single byte
-    sub send_byte(ubyte socketid, ubyte value) -> uword {
-        ubyte[2] temp
-        temp[0] = value
-        temp[1] = 0
-        return send_chunks(socketid, temp, 1)
+    ; firmware identification (ASCII), e.g. "ULTIMATE-II NETWORK INTERFACE V1.0"
+    sub driver_info() -> uword {
+        uword ident = uci.identify()
+        if ident == 0
+            return "no reply from uci"
+        void strings.ncopy(ident, info_buffer, len(info_buffer) - 1)
+        return info_buffer
     }
 
-    ; convenience function to write a null terminated string
-    sub send_string(ubyte socketid, uword buff) -> uword {
-        return send_chunks(socketid, buff, strings.length(buff))
+    ; status text of the last firmware reply (ASCII), for diagnostics
+    sub driver_status() -> uword {
+        return uci.status
     }
 
-    ; receive data from a tcp socket
-    alias recv = net.socketread
-    ; sub recvXX(ubyte sock, ubyte size, uword buf) -> uword {
-;    sub recv() {
-;    }
+    str stats_buffer = "?" * 80
 
-    ; send data on a udp socket
-    ;ssize_t sendto(int sockfd, const void *buf, size_t len, int flags,
-    ;               const struct sockaddr *dest_addr, socklen_t addrlen);
-    sub sendto() {
+    ; driver counters, for diagnostics
+    sub driver_stats() -> uword {
+        void strings.copy("uci cmds ", stats_buffer)
+        void strings.append(stats_buffer, conv.str_uw(uci.count_commands))
+        void strings.append(stats_buffer, " tmo ")
+        void strings.append(stats_buffer, conv.str_uw(uci.count_timeouts))
+        void strings.append(stats_buffer, " rty ")
+        void strings.append(stats_buffer, conv.str_uw(uci.count_retries))
+        void strings.append(stats_buffer, " rec ")
+        void strings.append(stats_buffer, conv.str_uw(uci.count_recoveries))
+        void strings.append(stats_buffer, " drop ")
+        void strings.append(stats_buffer, conv.str_uw(uci.count_dropped))
+        return stats_buffer
     }
 
-    ; receive data from a udp socket
-    ;ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags,
-    ;                 struct sockaddr *src_addr, socklen_t *addrlen);
-    sub recvfrom() {
+    ; our IPv4 address (4 bytes) from the first interface that has one
+    sub local_ip(uword ip4) -> bool {
+        ubyte count = uci.interface_count()
+        ubyte iface = 0
+        while iface < count {
+            if uci.get_ipaddr(iface) {
+                if uci.data[0] != 0 {
+                    sys.memcopy(uci.data, ip4, 4)
+                    errno = EOK
+                    return true
+                }
+            }
+            iface++
+        }
+        errno = ENETDOWN
+        return false
     }
 
-    ; close socket and release resources
-    alias close = net.socketclose
-    ;int close(int sockfd);
-;    sub close(ubyte sockfd) {
-;        libnet_uci.socketclose(sockfd)
-;    }
-
-    ; resolve hostnames to IPv4 addresses
-    ; sub gethostbyname(uword name, ubyte size) {
-    ;struct hostent * gethostbyname(const char *name);
-    ;struct hostent * gethostbyname2(const char *name, int af);
-    sub gethostbyname() {
+    sub connect(ubyte fd, uword host, uword port) -> bool {
+        if not valid_fd(fd)
+            return false
+        if sock_state[fd] != STATE_CREATED {
+            errno = EISCONN
+            return false
+        }
+        ubyte cmd = uci.NET_CMD_OPEN_TCP
+        if sock_type[fd] == SOCK_DGRAM
+            cmd = uci.NET_CMD_OPEN_UDP
+        if not uci.open_socket(cmd, host, port) {
+            set_errno()
+            return false
+        }
+        sock_handle[fd] = uci.data[0]
+        sock_state[fd] = STATE_CONNECTED
+        errno = EOK
+        return true
     }
 
-    ; resolve IPv4 addresses to hostnames
-    ;struct hostent *gethostbyaddr(const void *addr, socklen_t len, int type);
-    sub gethostbyaddr() {
+    ; send up to MAX_SEND bytes, returns the number sent or SOCKET_ERROR
+    sub send(ubyte fd, uword buf, uword size) -> uword {
+        if not valid_fd(fd)
+            return SOCKET_ERROR
+        if sock_state[fd] != STATE_CONNECTED {
+            errno = ENOTCONN
+            return SOCKET_ERROR
+        }
+        if size > MAX_SEND
+            size = MAX_SEND
+        ; an empty send is an empty datagram for UDP, nothing for TCP
+        if size == 0 and sock_type[fd] == SOCK_STREAM {
+            errno = EOK
+            return 0
+        }
+        uword n = uci.write_socket(sock_handle[fd], buf, size)
+        if n == $ffff {
+            set_errno()
+            return SOCKET_ERROR
+        }
+        errno = EOK
+        return n
     }
 
-    ; resolve IPv4/IPv6 address info
-    ;int getaddrinfo(const char *hostname, const char *service,
-    ;                const struct addrinfo *hints, struct addrinfo **res);
-    sub getaddrinfo() {
+    ; Never waits.  Returns the number of bytes received, 0 when the peer
+    ; closed (TCP; for UDP 0 is an empty datagram), or SOCKET_ERROR with
+    ; errno EWOULDBLOCK when there is no data yet.  A UDP datagram larger
+    ; than size is cut off: errno is EMSGSIZE and the size is returned.
+    sub recv(ubyte fd, uword buf, uword size) -> uword {
+        if not valid_fd(fd)
+            return SOCKET_ERROR
+        if sock_state[fd] == STATE_EOF {
+            errno = EOK
+            return 0
+        }
+        if sock_state[fd] != STATE_CONNECTED {
+            errno = ENOTCONN
+            return SOCKET_ERROR
+        }
+        if size > MAX_RECV
+            size = MAX_RECV
+        if size == 0 {
+            errno = EINVAL
+            return SOCKET_ERROR
+        }
+        uword n = uci.read_socket_into(sock_handle[fd], buf, size)
+        when uci.status_code {
+            uci.S_OK, uci.S_TRUNCATED -> {
+                if n == $ffff {
+                    ; older firmware: "nothing yet" with an OK status
+                    errno = EWOULDBLOCK
+                    return SOCKET_ERROR
+                }
+                errno = EOK
+                if uci.status_code == uci.S_TRUNCATED
+                    errno = EMSGSIZE
+                return n
+            }
+            uci.S_CLOSED -> {
+                ; the firmware has closed its socket already
+                sock_state[fd] = STATE_EOF
+                errno = EOK
+                return 0
+            }
+        }
+        set_errno()
+        return SOCKET_ERROR
     }
 
-    ; free resources from getaddrinfo()
-    ;void freeaddrinfo(struct addrinfo *ai);
-    sub freeaddrinfo() {
+    ; Close the socket.  The fd is always freed; false means the firmware
+    ; reported an error (errno).
+    sub close(ubyte fd) -> bool {
+        if not valid_fd(fd)
+            return false
+        bool ok = true
+        errno = EOK
+        ubyte handle = sock_handle[fd]
+        when sock_state[fd] {
+            STATE_CONNECTED -> {
+                if not uci.close_socket(handle) {
+                    set_errno()
+                    ok = false
+                }
+            }
+            STATE_EOF -> {
+                ; Current firmware closed this handle when it reported the
+                ; close, and may have given the number to a newer socket of
+                ; ours.  Older firmware may still hold it.  Only close it when
+                ; no other open socket of ours uses the same handle.
+                if not handle_in_use(fd, handle)
+                    void uci.close_socket(handle)
+            }
+            STATE_LISTENING -> {
+                void uci.listener_stop()
+            }
+        }
+        free_fd(fd)
+        return ok
     }
 
-    ; wait for a socket to be available for read/write or errors
-    ;int retval = select(max_fd + 1, &read_fds, NULL, NULL, &tv);
-    sub select() {
+    ; true if a connected socket other than fd has this firmware handle
+    sub handle_in_use(ubyte fd, ubyte handle) -> bool {
+        ubyte other
+        for other in 0 to MAX_SOCKETS - 1 {
+            if other != fd and sock_state[other] == STATE_CONNECTED and sock_handle[other] == handle
+                return true
+        }
+        return false
     }
 
-    ; check the status of a set of sockets for read/write or errors
-    ;int poll(struct pollfd *fds, nfds_t nfds, int timeout);
-    sub poll() {
+    ; start listening for one incoming TCP connection on port
+    sub listen(ubyte fd, uword port) -> bool {
+        if not valid_fd(fd)
+            return false
+        if sock_type[fd] != SOCK_STREAM or sock_state[fd] != STATE_CREATED {
+            errno = EINVAL
+            return false
+        }
+        if not uci.listener_start(port) {
+            set_errno()
+            return false
+        }
+        ubyte state = uci.listener_state()
+        if state == uci.LISTENER_BIND_ERROR or state == uci.LISTENER_PORT_IN_USE {
+            void uci.listener_stop()
+            errno = EADDRINUSE
+            return false
+        }
+        sock_state[fd] = STATE_LISTENING
+        errno = EOK
+        return true
     }
 
-    ; get the current socket option values of a socket
-    ;int getsockopt(int sockfd, int level, int optname, void *optval, socklen_t *optlen);
-    sub getsockopt() {
+    ; Never waits.  Returns a new connected socket, or INVALID_SOCKET with
+    ; errno EWOULDBLOCK while no client has connected yet.
+    sub accept(ubyte fd) -> ubyte {
+        if not valid_fd(fd)
+            return INVALID_SOCKET
+        if sock_state[fd] != STATE_LISTENING {
+            errno = EINVAL
+            return INVALID_SOCKET
+        }
+        ubyte state = uci.listener_state()
+        if state == uci.LISTENER_LISTENING {
+            errno = EWOULDBLOCK
+            return INVALID_SOCKET
+        }
+        if state != uci.LISTENER_CONNECTED {
+            set_errno()
+            if errno == EOK
+                errno = EIO
+            return INVALID_SOCKET
+        }
+        ubyte handle = uci.listener_socket()
+        if handle == $ff {
+            set_errno()
+            return INVALID_SOCKET
+        }
+        ubyte newfd = create(SOCK_STREAM)
+        if newfd == INVALID_SOCKET
+            return INVALID_SOCKET
+        sock_handle[newfd] = handle
+        sock_state[newfd] = STATE_CONNECTED
+        errno = EOK
+        return newfd
     }
 
-    ; set the current socket option values of a socket
-    ;int setsockopt(int sockfd, int level, int optname, const void *optval, socklen_t optlen);
-    sub setsockopt() {
+    ; translate the last UCI status into errno (EIO if it was OK)
+    sub set_errno() {
+        uword e = uci.status_errno
+        when uci.status_code {
+            uci.S_OK -> errno = EIO
+            uci.S_CLOSED -> errno = ECONNRESET
+            uci.S_NO_DATA -> {
+                ; "02,NO DATA: <errno>" carries any failed receive: only
+                ; EWOULDBLOCK (11) means "nothing yet"
+                when e {
+                    0, 11 -> errno = EWOULDBLOCK
+                    9 -> errno = EBADF
+                    104, 113 -> errno = ECONNRESET
+                    107, 128 -> errno = ENOTCONN
+                    else -> errno = EIO
+                }
+            }
+            uci.S_TRUNCATED -> errno = EMSGSIZE
+            uci.S_CONNECT_ERROR -> {
+                ; lwIP / newlib errno numbers
+                when e {
+                    110, 116 -> errno = ETIMEDOUT
+                    113, 118 -> errno = EHOSTUNREACH
+                    else -> errno = ECONNREFUSED
+                }
+            }
+            uci.S_SEND_ERROR -> {
+                when e {
+                    9 -> errno = EBADF
+                    104, 113 -> errno = ECONNRESET
+                    107, 128 -> errno = ENOTCONN
+                    else -> errno = EIO
+                }
+            }
+            uci.S_UNKNOWN_CMD -> errno = EOPNOTSUPP
+            uci.S_INVALID, uci.S_OUT_OF_RANGE -> errno = EINVAL
+            uci.S_NO_INTERFACE -> errno = ENETDOWN
+            uci.S_UNRESOLVED -> errno = EHOSTUNREACH
+            uci.S_NO_SOCKET -> errno = EMFILE
+            uci.S_PORT_IN_USE -> errno = EADDRINUSE
+            uci.STATUS_TIMEOUT -> errno = ETIMEDOUT
+            else -> errno = EIO
+        }
     }
-
-
-    ; just return a pointer to the status string for now.
-    ; this should parse it and return true / false etc.
-    sub status(ubyte sockfd) -> uword {
-        return net.uii_status
-    }
-
-    sub success() -> bool {
-        return net.success()
-    }
-
-    ; Open socket to port based on
-    ; ip address already configured in zero page.
-    ; You must call gethostbyname() first.
-    sub open(ubyte sock, uword port) {
-    }
-
-
-    ; Polls for socket open for 10 seconds
-    ; returning as soon as connected.
-;    sub poll_open(ubyte sock) -> bool {
-
-    ; send in smaller chunks to avoid out of memory(?) on esp32
-;    sub send_chunks(ubyte sock, uword buf, uword size) -> uword {
-
-;    ; convenience, sends a single byte
-;    sub send_byte(ubyte sock, ubyte data) -> ubyte {
-
-;    ; convenience, sends a null terminated string
-;    sub send_string(ubyte sock, uword data) -> ubyte {
-
 }
