@@ -2,7 +2,7 @@
 ; nettest - test client for the socket library.
 ;
 ; Talks to tools/nettestd.py.  The server address comes from the module
-; nettest_config (src/nettest_config.p8, or build/gen/nettest_config.p8
+; nettest_config (demo/nettest_config.p8, or build/gen/nettest_config.p8
 ; that 'make nettest SERVER=a.b.c.d' writes).
 ;
 ; Results show on screen and are also sent to the server over a separate
@@ -60,6 +60,7 @@ main {
             txt.nl()
             return
         }
+        defer socket.close_all()            ; on every way out, also sys.exit()
 
         ; pre-fill the transmit pattern
         gen_pat = 0
@@ -83,6 +84,7 @@ main {
         run("source 8k", t_source(8192, true))
         run("sink 8k", t_sink(8192))
         run("peer close", t_eof())
+        run("half-close", t_halfclose())
         run("no data", t_nodata())
         run("refused", t_refused())
         run("bad host", t_badhost())
@@ -91,6 +93,10 @@ main {
         run("max sockets", t_maxsock())
         run("reuse 20", t_reuse())
         run("peer reset", t_reset())
+        run("stall mid-transfer", t_stall())
+        run("reset mid-download", t_reset_down())
+        run("reset mid-upload", t_reset_up())
+        run("long lines", t_longline())
         run("udp echo", t_udp())
         run("udp boundaries", t_udp_bounds())
         run("udp truncation", t_udp_trunc())
@@ -129,7 +135,6 @@ main {
             log_send()
             void socket.recv_line(logfd, line, len(line) - 1)
         }
-        socket.close_all()
     }
 
     ; ------------------------------------------------------------------
@@ -516,10 +521,47 @@ main {
             detn(n)
             return FAIL
         }
-        if socket.send(fd, txbuf, 10) != socket.SOCKET_ERROR or socket.errno != socket.ENOTCONN {
-            det("send after eof not refused")
+        return PASS
+    }
+
+    ; half-close: the server closes its sending side but keeps reading.
+    ; After recv() reports the close we send 500 bytes and close; the
+    ; server tells (on a second connection) how many it got
+    sub t_halfclose() -> ubyte {
+        ubyte fd = open_ok("halfclose")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword n = socket.recv_wait(fd, rxbuf, 100)
+        if n != 0 {
+            det("no eof: ")
+            detn(n)
+            det(" ")
+            det_errno()
             return FAIL
         }
+        uword sent = socket.send_all(fd, txbuf, 500)
+        ubyte err = socket.errno
+        void socket.close(fd)
+        fd = open_ok("halfresult")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        ; "OK HALFRESULT <bytes> <errors>"
+        det("sent ")
+        detn(sent)
+        if sent != 500 {
+            det(" (")
+            det(socket.strerror(err))
+            det(")")
+        }
+        det(", server got ")
+        det_ascii(&line + 14)
+        if sent == 0 and (err == socket.EBADF or err == socket.ENOTCONN or err == socket.ECONNRESET) {
+            ; e.g. UCI firmware 1.2.1: it closes its socket when it reports the close
+            det(": the network hardware closed its socket at eof")
+            return SKIP
+        }
+        if sent != 500 or strings.compare(&line + 14, iso:"500 0") != 0
+            return FAIL
         return PASS
     }
 
@@ -757,6 +799,161 @@ main {
         det(" ")
         det_ascii(socket.driver_status())
         return FAIL
+    }
+
+    ; server sends 1500 bytes, then nothing (connection open): recv_all
+    ; must give the 1500 and ETIMEDOUT after the timeout, and the socket
+    ; must still close
+    sub t_stall() -> ubyte {
+        ubyte fd = open_ok("stall 1500 6000")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword saved = socket.timeout
+        socket.timeout = 2 * 60
+        defer socket.timeout = saved
+        uword t0 = cbm.RDTIM16()
+        uword got = socket.recv_all(fd, rxbuf, 2000)
+        uword jiffies = cbm.RDTIM16() - t0
+        ubyte err = socket.errno
+        detn(got)
+        det(" bytes, ")
+        det(socket.strerror(err))
+        det(" after ")
+        detn(jiffies)
+        det(" jif")
+        if got != 1500 or err != socket.ETIMEDOUT or not pattern_ok(rxbuf, got, 0)
+            return FAIL
+        if jiffies < 2 * 60 or jiffies > 5 * 60 {
+            det(", timeout not 2 s")
+            return FAIL
+        }
+        ; still connected: nothing to read, no error
+        if socket.recv(fd, rxbuf, 100) != socket.SOCKET_ERROR or socket.errno != socket.EWOULDBLOCK {
+            det(", recv after stall: ")
+            det_errno()
+            return FAIL
+        }
+        if not socket.close(fd) {
+            det(", close: ")
+            det_errno()
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; server sends 4000 bytes, then an RST: what came must be right, then
+    ; recv must end (EOF or an error), and a send must fail
+    sub t_reset_down() -> ubyte {
+        ubyte fd = open_ok("resetafter 4000")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword got = 0
+        chk_pat = 0
+        chk_errors = 0
+        uword n
+        repeat {
+            n = socket.recv_wait(fd, rxbuf, socket.MAX_RECV)
+            if n == 0 or n == socket.SOCKET_ERROR
+                break
+            check_pattern(rxbuf, n)
+            got += n
+        }
+        detn(got)
+        det(" bytes, then ")
+        if n == 0
+            det("eof")
+        else
+            det_errno()
+        if chk_errors != 0 {
+            det(", bad data")
+            return FAIL
+        }
+        if n == socket.SOCKET_ERROR and socket.errno == socket.ETIMEDOUT {
+            det(": the reset was not seen")
+            return FAIL
+        }
+        if got > 4000
+            return FAIL
+        if socket.send(fd, txbuf, 10) != socket.SOCKET_ERROR {
+            det(", send after reset worked")
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; server reads 2000 bytes, then an RST while we are still sending:
+    ; sends must start failing within a few seconds, not hang
+    sub t_reset_up() -> ubyte {
+        ubyte fd = open_ok("sinkreset 2000")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword sent = 0
+        uword t0 = cbm.RDTIM16()
+        repeat {
+            uword n = socket.send(fd, tx_at(sent), min_uw(socket.MAX_SEND, 1024))
+            if n == socket.SOCKET_ERROR
+                break
+            sent += n
+            if cbm.RDTIM16() - t0 > 10 * 60 {
+                det("still sending after 10 s, ")
+                detn(sent)
+                det(" bytes")
+                return FAIL
+            }
+            if sent > 8192
+                sys.wait(10)            ; slower: give the reset time to arrive
+        }
+        ubyte err = socket.errno
+        detn(sent)
+        det(" bytes sent, then ")
+        det(socket.strerror(err))
+        det(" after ")
+        detn(cbm.RDTIM16() - t0)
+        det(" jif")
+        if sent < 2000
+            return FAIL
+        if not socket.close(fd) {
+            det(", close: ")
+            det_errno()
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; recv_line cuts long lines off at maxlen and drops the rest, without
+    ; losing the next line; a line of exactly maxlen is kept whole
+    sub t_longline() -> ubyte {
+        ubyte fd = open_ok("longline 1000")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword n = socket.recv_line(fd, rxbuf, 255)
+        if n != 255 or rxbuf[255] != 0 or rxbuf[0] != $41 or rxbuf[254] != $41 {
+            det("1000 -> ")
+            detn(n)
+            return FAIL
+        }
+        if socket.recv_line(fd, line, len(line) - 1) != 5 or strings.compare(line, iso:"SHORT") != 0 {
+            det("next line after 1000: ")
+            det_ascii(line)
+            return FAIL
+        }
+        void socket.close(fd)
+        fd = open_ok("longline 99")
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        n = socket.recv_line(fd, line, 99)
+        if n != 99 or line[98] != $41 {
+            det("99 -> ")
+            detn(n)
+            return FAIL
+        }
+        if socket.recv_line(fd, line, 99) != 5 or strings.compare(line, iso:"SHORT") != 0 {
+            det("next line after 99: ")
+            det_ascii(line)
+            return FAIL
+        }
+        det("1000 -> 255, 99 -> 99")
+        return PASS
     }
 
     uword[] udp_sizes = [1, 12, 512, 892]

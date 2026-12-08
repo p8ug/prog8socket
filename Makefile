@@ -38,10 +38,11 @@ EMU128=$(EMU_CMD128) $(EMU_BASE) $(EMU_KERNAL) $(EMU_DISK) $(EMU_REU)
 # compilers: p8c builds, prog8c is used as a second opinion in 'make check'
 PCC=p8c
 PCCCHECK=prog8c
+# the library is in src/, the programs that use it in demo/.
 # build/gen holds generated modules (nettest_config.p8) and is searched first
-PCCARGSC64=-srcdirs build/gen:src:src/c64 -asmlist -target c64
-PCCARGSC128=-srcdirs build/gen:src:src/c128 -asmlist -target c128
-PCCARGSCX16=-srcdirs build/gen:src:src/cx16 -asmlist -target cx16
+PCCARGSC64=-srcdirs build/gen:demo:demo/c64:src:src/c64 -asmlist -target c64
+PCCARGSC128=-srcdirs build/gen:demo:demo/c128:src:src/c128 -asmlist -target c128
+PCCARGSCX16=-srcdirs build/gen:demo:demo/cx16:src:src/cx16 -asmlist -target cx16
 
 # address of the host running tools/nettestd.py, built into nettest/main
 SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | cut -d' ' -f1)
@@ -52,8 +53,9 @@ PROGSC64  = build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/lib.p8
-SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/netdrv_uci.p8 src/c64/net_platform.p8 src/c64/nk_platform.p8 src/c64/clock_platform.p8 $(CONFIG)
-SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/netdrv_calypso.p8 src/cx16/net_platform.p8 src/cx16/nk_platform.p8 src/cx16/clock_platform.p8 $(CONFIG)
+LIBSRCS	+= src/net_features.p8
+SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/netdrv_uci.p8 src/c64/net_platform.p8 demo/c64/nk_platform.p8 demo/c64/clock_platform.p8 $(CONFIG)
+SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/netdrv_calypso.p8 src/cx16/net_platform.p8 demo/cx16/nk_platform.p8 demo/cx16/clock_platform.p8 $(CONFIG)
 
 .PHONY: all build check nettest run-nettest run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
@@ -68,23 +70,25 @@ $(CONFIG): FORCE | build
 		"$(SERVER)" "$(PORT)" "$(SERVER)" "$(PORT)" > $@.tmp
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; echo "nettest server: $(SERVER):$(PORT)"; fi
 
-build/%c64.prg: src/%.p8 $(SRCSC64) | build
+build/%c64.prg: demo/%.p8 $(SRCSC64) | build
 	$(PCC) $(PCCARGSC64) -o $@ $<
 
-build/%cx16.prg: src/%.p8 $(SRCSCX16) | build
+build/%cx16.prg: demo/%.p8 $(SRCSCX16) | build
 	$(PCC) $(PCCARGSCX16) -o $@ $<
 
 # syntax / semantic check of every program with both compilers
+# ("condition is always true" is left out: the feature switches in
+# net_features.p8 are constants on purpose, so the code they turn off folds away)
 check: $(CONFIG)
 	@for pt in main:c64 main:cx16 nk:c64 nk:cx16 nettest:c64 nettest:cx16 ntp:c64 ntp:cx16 \
 			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16; do \
 		p=$${pt%:*}; t=$${pt#*:}; \
 		{ \
 			echo "check $$p ($$t)"; \
-			$(PCC) -check -srcdirs build/gen:src:src/$$t -target $$t src/$$p.p8 || exit 1; \
-			$(PCCCHECK) -check -quiet -srcdirs build/gen:src:src/$$t -target $$t src/$$p.p8 > build/check.log 2>&1 \
+			$(PCC) -check -srcdirs build/gen:demo:demo/$$t:src:src/$$t -target $$t demo/$$p.p8 || exit 1; \
+			$(PCCCHECK) -check -quiet -srcdirs build/gen:demo:demo/$$t:src:src/$$t -target $$t demo/$$p.p8 > build/check.log 2>&1 \
 				|| { cat build/check.log; exit 1; }; \
-			grep -h "WARN\|ERROR" build/check.log || true; \
+			grep -h "WARN\|ERROR" build/check.log | grep -v "condition is always true" || true; \
 		}; \
 	done
 
@@ -94,7 +98,7 @@ nettest: build/nettestc64.prg
 run-nettest: build/nettestc64.prg
 	PORT=$(PORT) tools/c64u_nettest.sh build/nettestc64.prg
 
-# connection soak test on the C64 Ultimate (see src/soak.p8)
+# connection soak test on the C64 Ultimate (see demo/soak.p8)
 SOAK_MINUTES ?= 30
 run-soak: build/soakc64.prg
 	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
@@ -131,7 +135,7 @@ run-stream: build/streamc64.prg
 .DELETE_ON_ERROR:
 
 # the stream client uses 43df-7fff (hex) for its bitmap buffers: the program must end below
-build/streamc64.prg: src/stream.p8 $(SRCSC64) | build
+build/streamc64.prg: demo/stream.p8 $(SRCSC64) | build
 	$(PCC) $(PCCARGSC64) -o $@ $<
 	@end=$$(grep ' \.prog8_program_end$$' build/streamc64.vice-mon-list | cut -d' ' -f2); \
 		if [ $$((0x$$end)) -gt $$((0x43df)) ]; then echo "stream: program ends at $$end, over 43df"; exit 1; fi

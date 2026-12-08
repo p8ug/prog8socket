@@ -32,10 +32,10 @@ main {
             fail("no network")
             return
         }
+        defer socket.close_all()            ; on every way out, also sys.exit()
         ubyte fd = socket.create(socket.SOCK_DGRAM)
         if not socket.connect(fd, ntp_server, NTP_PORT) {
             fail("connect")
-            void socket.close(fd)
             return
         }
 

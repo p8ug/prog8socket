@@ -21,12 +21,15 @@
 ;                                           0 = any). The port connect() got is
 ;                                           in sock_port[fd] afterwards
 ;   connect(fd, host, port) -> bool         host: name or dotted ip string
-;   send(fd, buf, size) -> uword            sends up to MAX_SEND bytes, returns count
+;   send(fd, buf, size) -> uword            sends up to MAX_SEND bytes, returns count;
+;                                           tcp: also after the peer closed (half-
+;                                           close), if the driver can
 ;   recv(fd, buf, size) -> uword            never waits:
 ;                                             n > 0         bytes received
 ;                                             0             peer closed (tcp)
 ;                                             SOCKET_ERROR  errno EWOULDBLOCK: no data yet
 ;   close(fd) -> bool                       always frees the fd
+;   close_all()                             close every socket (see below)
 ;   listen(fd, port) -> bool                tcp server side, if the driver has it
 ;   accept(fd) -> fd                        never waits: EWOULDBLOCK until a client came
 ;   local_ip(buf4) -> bool                  our own IPv4 address
@@ -41,6 +44,21 @@
 ;   recv_wait(fd, buf, size) -> uword       like recv() but waits up to 'timeout'
 ;   recv_all(fd, buf, size) -> uword        until size bytes, EOF, error or timeout
 ;   recv_line(fd, buf, maxlen) -> uword     one LF terminated line, CR dropped
+;
+; A program should close its sockets on every way out: the network hardware
+; may keep sockets that are not closed until the machine is reset, and has
+; only a few (see the driver, and TRACK_SOCKETS in net_features.p8).  The
+; easy way is a defer right after init(); it also runs on sys.exit() and
+; costs about 130 bytes (45 when the program already has a defer):
+;
+;     if not socket.init() {
+;         txt.print("no network\n")
+;         return
+;     }
+;     defer socket.close_all()
+;
+; It cannot run on RUN/STOP+RESTORE, a crash or a reset; TRACK_SOCKETS
+; covers those on the next init().
 ;
 ; 'timeout' is in jiffies (1/60 s) and is how long the waiting helpers wait
 ; without any progress before they give up with ETIMEDOUT.

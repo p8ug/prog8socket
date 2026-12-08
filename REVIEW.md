@@ -514,3 +514,41 @@ of echo / source / abandon connections in 30 minutes, one failure.
   (closing with the echo unread makes the firmware send RST, as BSD
   stacks do); the others closed normally.  No other odd endings.
 - The driver's command counter is 16 bits and wraps on runs this long.
+
+## Robustness tests and leftover sockets (2026-12-07)
+
+New nettest cases (with server commands STALL, RESETAFTER, SINKRESET,
+LONGLINE, HALFCLOSE/HALFRESULT in tools/nettestd.py), all on the C64U:
+
+- stall mid-transfer: 1500 bytes, then silence.  recv_all returns the 1500
+  with ETIMEDOUT after the 2 s timeout; the socket still closes.
+- reset mid-download: 4000 bytes intact, then ECONNRESET; send fails after.
+- reset mid-upload: sends fail with ECONNRESET ~0.2 s after the reset.
+- long lines: recv_line cuts 1000 bytes to 255, keeps exactly 99 whole, and
+  the next line is intact.
+- half-close: send() is now allowed after the peer's FIN (STATE_EOF) for TCP
+  in both drivers ("peer close" no longer expects ENOTCONN).  On UCI firmware
+  1.2.1 the firmware closes its socket when a read reports the close, so the
+  send fails with EBADF and the test SKIPs; Calypso is untested.
+
+Leftover sockets: the Ultimate keeps a TCP socket until it is closed or the
+C64 is reset, also after the program ended.  A reset (REST run_prg) closes
+them; RUN again does not.  A program that left 3 sockets open, run 4 times,
+used up the firmware's sockets: the Ultimate's own web server, REST API and
+telnet then reset every connection (ping still worked) until a reset.
+
+Fix: netfeatures.TRACK_SOCKETS (src/net_features.p8, on by default; a program
+can put its own net_features.p8 earlier in -srcdirs).  The UCI driver keeps
+"LNET", the firmware handle per fd and a check byte in the cassette buffer
+(netplatform.TRACK_ADDR: $033c on the C64, $0b00 on the C128), which a reset
+clears.  init() closes the handles recorded there (socket.leftovers) and
+starts a new record.  Tested: each RUN of the leaking program closed the
+previous run's 3 sockets, handles were reused, the REST API stayed up.
+Cost about 280 bytes; nothing when off.  socket_base.p8 now documents that
+programs should call close_all() on every way out.
+
+`defer socket.close_all()` right after init() is now the pattern in every
+program and in the socket_base.p8 notes.  Measured: about 130 bytes for the
+first defer of a program (p8p8's defer stack), 45 when it has one already;
+close_all() itself is 25.  On the C64U it closed open sockets on a normal
+return and on sys.exit(), which p8p8 also unwinds (also from a helper sub).

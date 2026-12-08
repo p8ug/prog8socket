@@ -143,10 +143,10 @@ main {
             fail("no network")
             return
         }
+        defer socket.close_all()            ; on every way out, also sys.exit()
         fd = socket.create(socket.SOCK_STREAM)
         if not socket.connect(fd, cfg.server, cfg.port + 1) {
             fail("connect")
-            void socket.close(fd)
             return
         }
         ; from the bus clock (NTSC 1022727 Hz, PAL 985248 Hz): ~8 kHz, or

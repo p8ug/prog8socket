@@ -1,0 +1,12 @@
+[package]
+name = "socket"
+description = "BSD Socket style network library."
+license = ""
+prog8 = "14"             # the oldest version of the language this is written for
+
+[targets]
+c128   = ["src/c128"]
+c64    = ["src/c64"]
+cx16   = ["src/cx16"]
+
+[dependencies]

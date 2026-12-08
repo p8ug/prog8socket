@@ -139,7 +139,9 @@ socket {
     sub send(ubyte fd, uword buf, uword size) -> uword {
         if not valid_fd(fd)
             return SOCKET_ERROR
-        if sock_state[fd] != STATE_CONNECTED {
+        ; also after the peer closed (half-close): the hardware socket is
+        ; ours until close()
+        if sock_state[fd] != STATE_CONNECTED and not (sock_state[fd] == STATE_EOF and sock_type[fd] == SOCK_STREAM) {
             errno = ENOTCONN
             return SOCKET_ERROR
         }

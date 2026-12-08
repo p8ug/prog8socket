@@ -52,6 +52,7 @@ main {
             txt.print("no network\n")
             return
         }
+        defer socket.close_all()            ; on every way out, also sys.exit()
         logfd = open_cmd(iso:"PING")
         if logfd == socket.INVALID_SOCKET {
             txt.print("cannot reach server: ")
@@ -72,7 +73,6 @@ main {
         void strings.append(msg, iso:" 0")
         send_line(logfd)
         void socket.recv_line(logfd, line, len(line) - 1)
-        socket.close_all()
 
         txt.clear_screen()
         txt.print("netbench, 1 mb per mode\n\n")

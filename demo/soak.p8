@@ -71,6 +71,7 @@ main {
             txt.print("no network\n")
             return
         }
+        defer socket.close_all()            ; on every way out, also sys.exit()
         logfd = open_cmd(iso:"SOAKTIME")
         if logfd == socket.INVALID_SOCKET {
             txt.print("cannot reach server: ")
@@ -132,7 +133,6 @@ main {
             send_line(logfd)
             void socket.recv_line(logfd, line, len(line) - 1)
         }
-        socket.close_all()
 
         txt.print("\nsoak ")
         if in_a_row == GIVE_UP

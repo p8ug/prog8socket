@@ -106,6 +106,7 @@ main {
 ;            txt.nl()
             sys.exit(1)
         }
+        defer socket.close_all()            ; on every way out, also sys.exit()
 
         ; debug
         txt.print("Parsing config file...")

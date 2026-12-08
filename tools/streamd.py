@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-streamd - stream screen, color and SID data to a C64 (src/stream.p8).
+streamd - stream screen, color and SID data to a C64 (demo/stream.p8).
 
 Protocol (TCP, default port 6465):
 

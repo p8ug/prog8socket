@@ -2,7 +2,7 @@
 """
 nettestd - debug / test server for the libnet_uci socket library.
 
-Runs on the host and talks to the C64 test client (src/nettest.p8).
+Runs on the host and talks to the C64 test client (demo/nettest.p8).
 Standard library only.  Every connection starts in line mode: the client
 sends one ASCII command line ending in LF, and the server answers with a
 line.  Some commands then switch the connection into a raw data mode.
@@ -13,7 +13,7 @@ TCP commands (port PORT, default 6464):
   LOG <text>            -> nothing, prints "[c64] text"   (stays in line mode)
   RESULT <text>         -> nothing, prints and records it (stays in line mode)
   DONE <pass> <fail>    -> "BYE", prints a summary, closes
-  SOAKTIME              -> "OK SOAKTIME <minutes>" (--soak-minutes, for src/soak.p8);
+  SOAKTIME              -> "OK SOAKTIME <minutes>" (--soak-minutes, for demo/soak.p8);
                            the connection then has no idle timeout (it is the soak
                            test's log connection)
   ECHO                  -> "OK ECHO", then echoes raw bytes until the client closes
@@ -25,6 +25,15 @@ TCP commands (port PORT, default 6464):
   CLOSE                 -> "OK CLOSE", then closes at once (EOF test)
   HOLD <ms>             -> "OK HOLD", sends nothing for ms, then "BYE" and closes
   RESET                 -> "OK RESET", then closes with an RST (SO_LINGER 0) instead of a FIN
+  STALL <n> <ms>        -> "OK STALL", sends n pattern bytes, then nothing for ms
+                           (connection open), then closes
+  RESETAFTER <n>        -> "OK RESETAFTER", sends n pattern bytes, then an RST
+  SINKRESET <n>         -> "OK SINKRESET", reads n bytes, then an RST (client still sending)
+  LONGLINE <n>          -> "OK LONGLINE", a line of n "A"s, then "SHORT", then closes
+  HALFCLOSE             -> "OK HALFCLOSE", then closes its sending side only (FIN) and
+                           counts the pattern bytes it still receives until the client
+                           closes
+  HALFRESULT            -> "OK HALFRESULT <bytes> <errors>" of the last HALFCLOSE
   CONNECTBACK <port>    -> "OK CONNECTBACK", then connects to the client's address
                            on <port>, sends "HELLO FROM SERVER\\n" and echoes.
 
@@ -83,6 +92,7 @@ class Server:
         self.open_now = 0
         self.open_max = 0
         self.no_idle = set()        # connection ids without an idle timeout
+        self.half_result = (0, 0)   # HALFCLOSE: bytes received, bad bytes
 
     def log(self, cid, msg):
         print(f"{ts()} [{cid:>3}] {msg}", flush=True)
@@ -200,17 +210,69 @@ class Server:
             elif cmd == "RESET":
                 await self.send_line(cid, writer, "OK RESET")
                 await asyncio.sleep(0.2)
-                sock = writer.get_extra_info("socket")
-                sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
-                self.log(cid, "closing with RST")
-                writer.transport.abort()
+                self.abort(cid, writer)
                 return
+            elif cmd == "STALL":
+                n = int(parts[1]) if len(parts) > 1 else 1500
+                ms = int(parts[2]) if len(parts) > 2 else 5000
+                await self.send_line(cid, writer, "OK STALL")
+                await self.source(cid, writer, n, 0)
+                await asyncio.sleep(ms / 1000)
+                self.log(cid, "stall over, closing")
+                return
+            elif cmd == "RESETAFTER":
+                n = int(parts[1]) if len(parts) > 1 else 4000
+                await self.send_line(cid, writer, "OK RESETAFTER")
+                await self.source(cid, writer, n, 0)
+                await asyncio.sleep(0.3)
+                self.abort(cid, writer)
+                return
+            elif cmd == "SINKRESET":
+                n = int(parts[1]) if len(parts) > 1 else 2000
+                await self.send_line(cid, writer, "OK SINKRESET")
+                got = 0
+                while got < n:
+                    data = await asyncio.wait_for(reader.read(n - got), timeout=self.args.idle)
+                    if not data:
+                        break
+                    got += len(data)
+                self.log(cid, f"sinkreset: read {got} bytes")
+                self.abort(cid, writer)
+                return
+            elif cmd == "LONGLINE":
+                n = int(parts[1]) if len(parts) > 1 else 300
+                await self.send_line(cid, writer, "OK LONGLINE")
+                writer.write(b"A" * n + b"\n" + b"SHORT\n")
+                await writer.drain()
+                return
+            elif cmd == "HALFCLOSE":
+                await self.send_line(cid, writer, "OK HALFCLOSE")
+                writer.write_eof()
+                got = errors = 0
+                while True:
+                    data = await asyncio.wait_for(reader.read(4096), timeout=self.args.idle)
+                    if not data:
+                        break
+                    errors += sum(a != b for a, b in zip(data, pattern(got, len(data))))
+                    got += len(data)
+                self.half_result = (got, errors)
+                self.log(cid, f"halfclose: received {got} bytes after our FIN, {errors} bad")
+                return
+            elif cmd == "HALFRESULT":
+                await self.send_line(cid, writer, f"OK HALFRESULT {self.half_result[0]} {self.half_result[1]}")
             elif cmd == "CONNECTBACK":
                 port = int(parts[1])
                 await self.send_line(cid, writer, "OK CONNECTBACK")
                 asyncio.create_task(self.connect_back(cid, peer[0], port))
             else:
                 await self.send_line(cid, writer, f"ERR unknown command {cmd}")
+
+    def abort(self, cid, writer):
+        """Close with an RST (SO_LINGER 0) instead of a FIN."""
+        sock = writer.get_extra_info("socket")
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        self.log(cid, "closing with RST")
+        writer.transport.abort()
 
     async def echo(self, cid, reader, writer):
         total = 0
@@ -378,7 +440,7 @@ async def main():
     ap.add_argument("--port", type=int, default=6464, help="TCP and UDP port")
     ap.add_argument("--idle", type=float, default=60, help="idle timeout per connection, seconds")
     ap.add_argument("-v", "--verbose", action="store_true", help="hex dump data")
-    ap.add_argument("--soak-minutes", type=int, default=30, help="how long src/soak.p8 runs (SOAKTIME)")
+    ap.add_argument("--soak-minutes", type=int, default=30, help="how long demo/soak.p8 runs (SOAKTIME)")
     ap.add_argument("--exit-on-done", action="store_true",
                     help="exit after a client sends DONE (exit code 0 if it reported no failures)")
     ap.add_argument("--timeout", type=float, default=0,

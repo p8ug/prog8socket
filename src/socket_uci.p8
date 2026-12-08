@@ -16,10 +16,21 @@
 ;     any host that sends from that port
 ;   - listen()/accept() use the listener commands $12-$15, which only some
 ;     firmware has; elsewhere listen() fails with EOPNOTSUPP
+;   - the firmware keeps a socket until it is closed or the machine is
+;     reset, also after the program that opened it has ended.  Programs
+;     should close their sockets (close_all()) on every way out.  With
+;     netfeatures.TRACK_SOCKETS (net_features.p8, on by default) the open
+;     handles are also recorded in the cassette buffer, and init() closes
+;     the ones a previous program left open (count in 'leftovers')
+;   - send() after the peer closed (half-close) is tried, but firmware
+;     1.2.1 closes its socket when a read reports the close, so it fails
+;     there with EBADF (ENOTCONN when another socket of ours has the handle
+;     by now)
 ;
 
 %import socket_base
 %import netdrv_uci
+%import net_features
 
 socket {
     %option ignore_unused
@@ -38,6 +49,8 @@ socket {
             errno = ENODEV
             return false
         }
+        if netfeatures.TRACK_SOCKETS
+            track_init()
         errno = EOK
         return true
     }
@@ -130,6 +143,8 @@ socket {
             sock_port[fd] = mkword(uci.data[2], uci.data[1])
         sock_handle[fd] = uci.data[0]
         sock_state[fd] = STATE_CONNECTED
+        if netfeatures.TRACK_SOCKETS
+            track_set(fd, sock_handle[fd])
         errno = EOK
         return true
     }
@@ -138,9 +153,21 @@ socket {
     sub send(ubyte fd, uword buf, uword size) -> uword {
         if not valid_fd(fd)
             return SOCKET_ERROR
-        if sock_state[fd] != STATE_CONNECTED {
-            errno = ENOTCONN
-            return SOCKET_ERROR
+        when sock_state[fd] {
+            STATE_CONNECTED -> {}
+            STATE_EOF -> {
+                ; half-close: the peer stopped sending, we may still send.
+                ; Never to a handle that another socket of ours has by now
+                ; (the firmware may have closed ours and reused the number).
+                if sock_type[fd] != SOCK_STREAM or handle_in_use(fd, sock_handle[fd]) {
+                    errno = ENOTCONN
+                    return SOCKET_ERROR
+                }
+            }
+            else -> {
+                errno = ENOTCONN
+                return SOCKET_ERROR
+            }
         }
         if size > MAX_SEND
             size = MAX_SEND
@@ -195,6 +222,8 @@ socket {
             uci.S_CLOSED -> {
                 ; the firmware has closed its socket already
                 sock_state[fd] = STATE_EOF
+                if netfeatures.TRACK_SOCKETS
+                    track_set(fd, $ff)
                 errno = EOK
                 return 0
             }
@@ -230,6 +259,8 @@ socket {
                 void uci.listener_stop()
             }
         }
+        if netfeatures.TRACK_SOCKETS
+            track_set(fd, $ff)
         free_fd(fd)
         return ok
     }
@@ -297,8 +328,58 @@ socket {
             return INVALID_SOCKET
         sock_handle[newfd] = handle
         sock_state[newfd] = STATE_CONNECTED
+        if netfeatures.TRACK_SOCKETS
+            track_set(newfd, handle)
         errno = EOK
         return newfd
+    }
+
+    ; ------------------------------------------------------------------
+    ; record of open firmware handles (netfeatures.TRACK_SOCKETS)
+    ; ------------------------------------------------------------------
+    ; At netplatform.TRACK_ADDR: "LNET" (ascii), the firmware handle of
+    ; each fd ($ff: none), and a check byte over all of it.  Memory that
+    ; does not have the signature and the right check byte is not ours.
+
+    const ubyte TRACK_SIZE = 4 + MAX_SOCKETS + 1
+    ubyte leftovers                     ; handles init() closed for an earlier program
+
+    ; close what an earlier program left open, then start a new record
+    sub track_init() {
+        uword rec = netplatform.TRACK_ADDR
+        leftovers = 0
+        if @(rec) == $4c and @(rec + 1) == $4e and @(rec + 2) == $45 and @(rec + 3) == $54
+                and @(rec + TRACK_SIZE - 1) == track_check() {
+            ubyte fd
+            for fd in 0 to MAX_SOCKETS - 1 {
+                ubyte handle = @(rec + 4 + fd)
+                if handle != $ff {
+                    void uci.close_socket(handle)
+                    leftovers++
+                }
+            }
+        }
+        @(rec) = $4c                    ; "LNET"
+        @(rec + 1) = $4e
+        @(rec + 2) = $45
+        @(rec + 3) = $54
+        sys.memset(rec + 4, MAX_SOCKETS, $ff)
+        @(rec + TRACK_SIZE - 1) = track_check()
+    }
+
+    sub track_set(ubyte fd, ubyte handle) {
+        @(netplatform.TRACK_ADDR + 4 + fd) = handle
+        @(netplatform.TRACK_ADDR + TRACK_SIZE - 1) = track_check()
+    }
+
+    ; the check byte: the record's bytes, each rotated in
+    sub track_check() -> ubyte {
+        ubyte check = $a5
+        ubyte i
+        for i in 0 to TRACK_SIZE - 2 {
+            check = (check << 1 | check >> 7) ^ @(netplatform.TRACK_ADDR + i)
+        }
+        return check
     }
 
     ; translate the last UCI status into errno (EIO if it was OK)
