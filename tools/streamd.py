@@ -35,16 +35,30 @@ Protocol (TCP, default port 6465):
   "STATS <frames> <jiffies> <reads> <empty>\\n"; the server prints a summary
   and closes.
 
-Patterns are generated on the fly (standard library only):
-  plasma   moving plasma of shade characters with cycling colors, a frame
-           counter on the top line and a vertical bar sweeping across, which
-           shows tearing when VSYNC is off
+Sources:
+  plasma   (default, standard library only) moving plasma of shade characters
+           with cycling colors, a frame counter on the top line and a vertical
+           bar sweeping across, which shows tearing when VSYNC is off
+  video    --video FILE or --lavfi SPEC (an ffmpeg test source, e.g.
+           "mandelbrot", "life=s=320x200:mold=10:r=30", "testsrc2"): ffmpeg
+           decodes and scales to 320x200, tools/petscii.py picks for every
+           8x8 cell the character and color that look most like it (needs
+           ffmpeg and numpy).  --vfps sets the video frame rate; with
+           --realtime (default) frames are dropped when the C64 falls behind,
+           so the video keeps its speed.
+
+Examples:
+  python3 tools/streamd.py --lavfi mandelbrot --vfps 30
+  python3 tools/streamd.py --video movie.mp4 --loop --vfps 30
 """
 
 import argparse
 import asyncio
 import datetime
 import math
+import os
+import socket
+import subprocess
 import sys
 import time
 
@@ -114,6 +128,101 @@ class Plasma:
         return bytes(screen), bytes(color)
 
 
+class PlasmaSource:
+    background = 0
+
+    def __init__(self, args):
+        self.plasma = Plasma()
+
+    async def next(self, t):
+        return self.plasma.frame(t, f" C64 STREAM  FRAME {t:6d}")
+
+    def close(self):
+        pass
+
+    def summary(self):
+        return ""
+
+
+class VideoSource:
+    """Frames from ffmpeg, converted to screen codes and colors."""
+
+    def __init__(self, args):
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import numpy
+        import petscii
+        self.np = numpy
+        background = None if args.background == "auto" else int(args.background)
+        colors = [int(c) for c in args.colors.split(",")] if args.colors else None
+        self.conv = petscii.Converter(args.chargen, background, colors=colors,
+                                      glyphs=petscii.GLYPH_SETS[args.glyphs],
+                                      lowercase=args.charset == "lower", space=args.space)
+        vf = (f"fps={args.vfps},scale=320:200:force_original_aspect_ratio=decrease:flags=area,"
+              f"pad=320:200:(ow-iw)/2:(oh-ih)/2,eq=saturation={args.saturation}:contrast={args.contrast}")
+        cmd = ["ffmpeg", "-loglevel", "error", "-nostdin"]
+        if args.lavfi:
+            cmd += ["-f", "lavfi", "-i", args.lavfi]
+        else:
+            if args.loop:
+                cmd += ["-stream_loop", "-1"]
+            cmd += ["-i", args.video]
+        cmd += ["-vf", vf, "-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+        self.fps = args.vfps
+        self.realtime = args.realtime
+        self.frame_bytes = 320 * 200 * 3
+        self.index = 0          # next video frame to read
+        self.start = None
+        self.dropped = 0
+        self.convert_time = 0.0
+
+    def read_raw(self):
+        data = self.proc.stdout.read(self.frame_bytes)
+        return data if len(data) == self.frame_bytes else None
+
+    def convert(self, raw):
+        t0 = time.perf_counter()
+        rgb = self.np.frombuffer(raw, dtype=self.np.uint8).reshape(200, 320, 3)
+        out = self.conv.convert(rgb)
+        self.convert_time += time.perf_counter() - t0
+        return out
+
+    async def next(self, t):
+        now = time.monotonic()
+        if self.start is None:
+            self.start = now
+        if self.realtime:
+            # behind: skip the frames whose time has passed
+            due = int((now - self.start) * self.fps)
+            while self.index < due:
+                if await asyncio.to_thread(self.read_raw) is None:
+                    return None
+                self.index += 1
+                self.dropped += 1
+            # ahead: wait for this frame's time
+            wait = self.start + self.index / self.fps - time.monotonic()
+            if wait > 0:
+                await asyncio.sleep(wait)
+        raw = await asyncio.to_thread(self.read_raw)
+        if raw is None:
+            return None
+        self.index += 1
+        return await asyncio.to_thread(self.convert, raw)
+
+    @property
+    def background(self):
+        return self.conv.background
+
+    def close(self):
+        self.proc.kill()
+        self.proc.wait()
+
+    def summary(self):
+        shown = self.index - self.dropped
+        return (f", video frames {self.index} ({self.dropped} dropped), "
+                f"convert {self.convert_time * 1000 / max(shown, 1):.1f} ms/frame")
+
+
 def sid_regs(t: int) -> bytes:
     """A slow triangle wave sweep on voice 1."""
     freq = int(3000 + 2000 * math.sin(t / 25))
@@ -174,33 +283,51 @@ class Streamer:
             flags |= FLAG_SID
         if a.color_direct:
             flags |= FLAG_COLOR_DIRECT
+        if a.charset == "lower":
+            flags |= FLAG_LOWERCASE
         if a.color_direct and layout == "C":
             self.log("color_direct needs --layout split: ignored")
             flags &= ~FLAG_COLOR_DIRECT
         self.log(f"streaming {a.frames or 'endless'} frames, layout={a.layout} vsync={a.vsync} sid={a.sid} "
                  f"color_direct={a.color_direct} fps={a.fps or 'max'}")
 
-        plasma = Plasma()
+        video = bool(a.video or a.lavfi)
+        if video and a.realtime:
+            # Keep little unsent data queued, so drain() waits when the C64
+            # falls behind and the video source can drop frames; otherwise
+            # the socket buffers hold dozens of frames and it plays slowly.
+            sock = writer.get_extra_info("socket")
+            lowat = getattr(socket, "TCP_NOTSENT_LOWAT", None)
+            if lowat is not None:
+                sock.setsockopt(socket.IPPROTO_TCP, lowat, 4096)
+            else:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
+            writer.transport.set_write_buffer_limits(high=4096)
+        source = VideoSource(a) if video else PlasmaSource(a)
         silent = bytes(25)
         t0 = time.monotonic()
         t = 0
-        gen_time = 0.0
         total = a.frames + a.warmup if a.frames else 0
-        while total == 0 or t < total:
-            g0 = time.monotonic()
-            caption = f" C64 STREAM  FRAME {t:6d}"
-            screen, color = plasma.frame(t, caption)
-            sid = sid_regs(t) if a.sid else silent
-            f = flags | (FLAG_WARMUP if t < a.warmup else 0)
-            frame = control(t, f, 0, 0, sid) + screen + color
-            gen_time += time.monotonic() - g0
-            writer.write(frame)
-            await writer.drain()
-            t += 1
-            if a.fps:
-                ahead = t0 + t / a.fps - time.monotonic()
-                if ahead > 0:
-                    await asyncio.sleep(ahead)
+        try:
+            while total == 0 or t < total:
+                parts = await source.next(t)
+                if parts is None:
+                    self.log("end of video")
+                    break
+                screen, color = parts
+                sid = sid_regs(t) if a.sid else silent
+                f = flags | (FLAG_WARMUP if t < a.warmup else 0)
+                bg = source.background
+                frame = control(t, f, bg, bg, sid) + screen + color
+                writer.write(frame)
+                await writer.drain()
+                t += 1
+                if a.fps:
+                    ahead = t0 + t / a.fps - time.monotonic()
+                    if ahead > 0:
+                        await asyncio.sleep(ahead)
+        finally:
+            source.close()
         # silence the SID with the END block
         end = control(t, FLAG_END | (FLAG_SID if a.sid else 0), 14, 6, silent)
         if layout == "C":
@@ -208,7 +335,7 @@ class Streamer:
         writer.write(end)
         await writer.drain()
         sent = time.monotonic() - t0
-        self.log(f"sent {t} frames ({a.warmup} warm-up) in {sent:.2f}s (generating took {gen_time:.2f}s)")
+        self.log(f"sent {t} frames ({a.warmup} warm-up) in {sent:.2f}s{source.summary()}")
 
         stats = await readline(reader, 30)
         self.log(f"<- {stats}")
@@ -222,7 +349,7 @@ class Streamer:
                   f"{nbytes / secs / 1000:.1f} KB/s, {reads / max(frames, 1):.1f} reads/frame, "
                   f"{empty} empty reads", flush=True)
             print("=" * 60, flush=True)
-            self.ok = frames == a.frames
+            self.ok = frames == max(t - a.warmup, 0)
 
 
 async def main():
@@ -238,6 +365,21 @@ async def main():
     ap.add_argument("--color-direct", type=int, default=0, help="1: colors straight to $d800 (split layout)")
     ap.add_argument("--layout", choices=["contiguous", "split"], default="contiguous",
                     help="C64 receive strategy: one 2033 byte receive per frame, or three parts")
+    v = ap.add_argument_group("video source (needs ffmpeg and numpy)")
+    v.add_argument("--video", help="video or image file for ffmpeg")
+    v.add_argument("--lavfi", help="ffmpeg test source instead, e.g. mandelbrot")
+    v.add_argument("--loop", action="store_true", help="repeat the video file")
+    v.add_argument("--vfps", type=float, default=30, help="video frame rate")
+    v.add_argument("--realtime", type=int, default=1, help="1: drop frames to keep the video's speed")
+    v.add_argument("--saturation", type=float, default=1.3)
+    v.add_argument("--contrast", type=float, default=1.1)
+    v.add_argument("--space", choices=["yuv", "rgb"], default="yuv", help="color space for matching")
+    v.add_argument("--background", default="auto", help="background color 0-15, or auto (per frame)")
+    v.add_argument("--colors", help="foreground colors to use, e.g. 1,11,12,15 (default all 16)")
+    v.add_argument("--glyphs", choices=["all", "ascii", "blocks"], default="all",
+                   help="characters to use: all, ascii (classic aalib), blocks")
+    v.add_argument("--charset", choices=["upper", "lower"], default="upper")
+    v.add_argument("--chargen", help="C64 character ROM file (default: VICE's)")
     ap.add_argument("--once", action="store_true", help="exit after one session (exit code 0 if complete)")
     ap.add_argument("--timeout", type=float, default=0, help="with --once: give up after this many seconds")
     args = ap.parse_args()

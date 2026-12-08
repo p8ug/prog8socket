@@ -393,3 +393,24 @@ first, not counted (a new connection starts slow, as in netbench):
   receive ceiling.
 - Without warm-up frames, short runs looked slow (41 fps with VSYNC over
   250 frames at 20 MHz, against 59.8 steady).
+
+## Video to PETSCII (2026-12-07)
+
+`tools/petscii.py` (numpy) turns a 320x200 RGB image into screen codes and
+colors: per 8x8 cell the glyph (all 246 distinct glyphs of the uppercase
+ROM set, or the `ascii` / `blocks` subsets) and foreground color with the
+least squared error on the background, measured in YUV.  The error reduces
+to one matrix product per frame, about 15 ms with automatic background
+(the frame's best of the current and its two most common colors, kept
+unless another is 5% better), 8 ms with a fixed one, 3 ms ascii/greys.
+
+`streamd.py --video FILE` or `--lavfi SPEC` (ffmpeg test sources such as
+mandelbrot or life) streams it with the same frames as the plasma.  With
+`--realtime` (default) TCP_NOTSENT_LOWAT keeps at most 4 KB unsent, so a
+slow C64 makes the server drop frames and the video keeps its speed; before
+that the socket buffers held ~60 frames and a 1 MHz C64 played it in slow
+motion.  `tools/c64snap.py` renders the live C64 text screen to a PNG over
+REST (at full frame rate it can catch a buffer mid-receive).
+
+On hardware: 30 fps video plays without drops at 20 MHz; at 1 MHz the C64
+shows 12 fps of real-time video (the rest dropped).
