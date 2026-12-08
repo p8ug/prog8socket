@@ -26,31 +26,42 @@ Only read `.prog8-reference/.agents/skills/asm6502-coder/SKILL.md`
 when writing or debugging `%asm`, `asmsub`, `extsub`, or `.asm` code.
 
 ## Prog8 project
-- This project is software written in the Prog8 programming language.
+- This project is a Prog8 library, `socket`: a BSD socket style network
+  library.  Usage documentation is in `docs/` (start at `docs/README.md`);
+  keep it up to date when the API or the drivers change.
 - The prog8c compiler executable can be found in the shell's path as
   the command `prog8c`. If it is not found, ask how to run the compiler.
 - This project uses `make` with instructions written in the `Makefile`.
-  - After changing source code run `make check` to syntax check it.
-  - Use `make run` to compile and run on the virtual target.
-  - Run `make test` to validate the output matches expected.
+  - After changing source code run `make check`: it checks every demo
+    with both `p8c` and `prog8c`.
+  - `make` builds every demo for the C64 and the X16.
+  - `C64U_HOST=<address> make run-nettest` runs the test suite on a C64
+    Ultimate (see `docs/demos.md`).
+  - Run `p8lib check` after adding or renaming library files.
 - When running `prog8c` directly, copy the arguments from the `PCCARGS*`
   variables in the `Makefile`.  Use `-check` for a fast syntax-only pass
   and `-out build/` to keep the project clean.
-- Prefer the virtual target (`-target virtual`) since it needs no emulator.
-  Even target specific programs can test target independent logic on it.
+- The library has no network driver for the virtual target, so the
+  programs build for real machines (c64, cx16).  The virtual target is
+  still useful for trying out target independent logic in a scratch
+  program.
 
 ## Repository rules
 
-- Source code goes in `src/`; the toplevel source file is usually
-  `src/main.p8`.
+- The library goes in `src/`.  It is a p8lib package (`p8lib.toml`): every
+  file in `src/` and its target directories is named `socket.p8` or
+  `socket_....p8`, and every block `socket` or `socket_...`
+  (`p8lib check` enforces it).
+- Programs that use the library (examples, tests, benchmarks) go in
+  `demo/`, never in `src/`.
 - Target specific (non-portable) code goes in a target directory such as
-  `src/c64/` or `src/virtual/`, in a file named after the module with
-  `_platform.p8` appended, e.g. `src/c64/input_platform.p8` imported with
-  `%import input_platform`.
-- `-srcdirs` always includes `src` plus only the current target's
-  directory, so the right `_platform.p8` is picked up:
-  `-srcdirs src:src/c64` with `-target c64`, `-srcdirs src:src/virtual`
-  with `-target virtual`.
+  `src/c64/` (library) or `demo/c64/` (programs), in a file named after the
+  module with `_platform.p8` appended, e.g. `src/c64/socket_platform.p8`
+  imported with `%import socket_platform`.
+- `-srcdirs` holds the generated, demo and library directories plus only
+  the current target's ones, so the right `_platform.p8` is picked up:
+  `-srcdirs build/gen:demo:demo/c64:src:src/c64` with `-target c64` (see
+  `PCCARGS*` in the `Makefile`).
 - Try to use portable libraries, and create portable libraries and code
   as much as possible.  Ask questions if you're unsure.
 
@@ -137,9 +148,10 @@ Directories with some example code written in Prog8:
 
 ## Testing Prog8 source code changes
 
-`make test` compiles for the virtual target, runs it with `prog8c -emu`
-(using `-plaintext` and `-quiet` so stdout is clean), and diffs the output
-against `tests/expected/`.  New features need new expected files and a
-matching change to the `test` target in the `Makefile`.
+The test suite is `demo/nettest.p8`, run against `tools/nettestd.py`:
+`C64U_HOST=<address> make run-nettest` uploads it to a C64 Ultimate and
+prints each test's result.  A new library feature needs a new test in
+`demo/nettest.p8` (and a server command in `tools/nettestd.py` if the
+existing ones do not cover it).  See `docs/demos.md`.
 
 Ask before changing any of the tests.

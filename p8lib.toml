@@ -1,7 +1,7 @@
 [package]
 name = "socket"
 description = "BSD Socket style network library."
-license = ""
+license = "MIT"
 prog8 = "14"             # the oldest version of the language this is written for
 
 [targets]
