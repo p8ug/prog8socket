@@ -48,14 +48,14 @@ SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2
 PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
-PROGSC64  = build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg
-PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg
+PROGSC64  = build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg
+PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/lib.p8
 SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/netdrv_uci.p8 src/c64/net_platform.p8 src/c64/nk_platform.p8 src/c64/clock_platform.p8 $(CONFIG)
 SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/netdrv_calypso.p8 src/cx16/net_platform.p8 src/cx16/nk_platform.p8 src/cx16/clock_platform.p8 $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-ntp push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -76,14 +76,16 @@ build/%cx16.prg: src/%.p8 $(SRCSCX16) | build
 
 # syntax / semantic check of every program with both compilers
 check: $(CONFIG)
-	@for p in main nk nettest ntp; do \
-		for t in c64 cx16; do \
+	@for pt in main:c64 main:cx16 nk:c64 nk:cx16 nettest:c64 nettest:cx16 ntp:c64 ntp:cx16 \
+			netbench:c64 netbench:cx16 stream:c64; do \
+		p=$${pt%:*}; t=$${pt#*:}; \
+		{ \
 			echo "check $$p ($$t)"; \
 			$(PCC) -check -srcdirs build/gen:src:src/$$t -target $$t src/$$p.p8 || exit 1; \
 			$(PCCCHECK) -check -quiet -srcdirs build/gen:src:src/$$t -target $$t src/$$p.p8 > build/check.log 2>&1 \
 				|| { cat build/check.log; exit 1; }; \
 			grep -h "WARN\|ERROR" build/check.log || true; \
-		done; \
+		}; \
 	done
 
 nettest: build/nettestc64.prg
@@ -101,6 +103,7 @@ disk: $(PROGSC64)
 	c1541 -attach $(DISK) -write build/nkc64.prg nk,p > /dev/null
 	c1541 -attach $(DISK) -write build/nettestc64.prg nettest,p > /dev/null
 	c1541 -attach $(DISK) -write build/ntpc64.prg ntp,p > /dev/null
+	c1541 -attach $(DISK) -write build/streamc64.prg stream,p > /dev/null
 
 emu:
 	$(EMU)
@@ -110,6 +113,21 @@ emu-nk:	build/nkc64.prg
 
 emu128:
 	$(EMU128)
+
+# stream to the C64 Ultimate: STREAM_ARGS go to tools/streamd.py,
+# e.g. make run-stream STREAM_ARGS="--frames 1000 --vsync 0"
+STREAM_ARGS ?= --frames 600
+run-stream: build/streamc64.prg
+	PORT=$$(($(PORT) + 1)) tools/c64u_stream.sh build/streamc64.prg $(STREAM_ARGS)
+
+# a target whose recipe fails is deleted (used by the stream size check below)
+.DELETE_ON_ERROR:
+
+# the stream client uses 8000-8bff (hex) for its screens: the program must end below
+build/streamc64.prg: src/stream.p8 $(SRCSC64) | build
+	$(PCC) $(PCCARGSC64) -o $@ $<
+	@end=$$(grep ' \.prog8_program_end$$' build/streamc64.vice-mon-list | cut -d' ' -f2); \
+		if [ $$((0x$$end)) -gt $$((0x8000)) ]; then echo "stream: program ends at $$end, over 8000"; exit 1; fi
 
 # run the ntp client on the C64 Ultimate and show its screen
 # (C64U_HOST=address uses the REST API instead of the c64u tool)

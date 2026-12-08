@@ -310,3 +310,86 @@ UDP behaviour of C64U firmware 1.2.1 (all tests pass at 1 and 20 MHz):
 The `c64u` CLI panics (ebiten GUI init) when the Mac has no GUI session,
 e.g. over ssh.  `C64U_HOST=<address>` makes `run-nettest`, `run-ntp` and
 `tools/c64screen.py` use the Ultimate's REST API with curl instead.
+
+## Receive throughput vs CPU speed (2026-12-07)
+
+`src/netbench.p8`: 1 MiB TCP SOURCE per mode, after an unmeasured 128 KB
+warm-up transfer.  C64U firmware 1.2.1, wired ethernet, host a Mac on the
+same LAN; the host's timestamps agree with the jiffy times at every speed.
+
+- discard: recv() of up to 892 bytes into one buffer, data thrown away
+- screen direct: recv() straight into $0400, each read asking for what is
+  left of the 1000 byte screen (two reads per screen: 892 + 108)
+- screen copy: full 892 byte reads into a buffer, sys.memcopy to the
+  screen, wrapping at 1000
+
+Bytes per second (a "frame" is 1000 bytes, so frames/s is this / 1000):
+
+| CPU MHz | discard | screen direct | screen copy |
+|--------:|--------:|--------------:|------------:|
+| 1  | 32,446  | 30,261  | 20,763  |
+| 2  | 63,421  | 58,743  | 41,066  |
+| 4  | 101,639 | 93,762  | 70,611  |
+| 8  | 156,503 | 140,748 | 116,941 |
+| 12 | 187,804 | 172,842 | 149,440 |
+| 20 | 235,635 | 212,549 | 197,844 |
+| 48 | 285,975 | 275,941 | 261,056 |
+| 64 | 293,993 | 277,156 | 274,736 |
+
+Findings:
+- The first connection after a pause is much slower than the next ones
+  (at 20 MHz 163 KB/s first, 237 KB/s after), probably the host's TCP
+  starting carefully; without the warm-up, whichever mode ran first looked
+  slowest.  An earlier single pass run here read that as a 4.6 ms
+  per-command firmware floor near 190 KB/s: that was wrong.
+- Reads never came back empty: data was always waiting, so the C64 side
+  (CPU, then the interface) is the limit, not the network.
+- Up to about 12 MHz the CPU dominates: about 25 cycles per byte to read
+  from the interface.  Reading straight into the destination costs only
+  2.5 ms per extra read at 1 MHz; a copy afterwards costs about 17 cycles
+  per byte (sys.memcopy) and is the slowest way at every speed.
+- Above 20 MHz it levels off near 290 KB/s; at 64 MHz a read of 892 bytes
+  takes about 2.9 ms and a read of ~500 bytes about 1.8 ms, so the limit
+  there scales with bytes, i.e. it is on the firmware side of the interface
+  (or its TCP window), not the 6502.
+- A full text screen per frame needs about 2 MHz (59 screens/s direct,
+  enough for PAL 50 Hz, just short of NTSC 60 Hz); at 1 MHz
+  straight into screen memory gives 30 screens per second.
+
+## Screen streaming (2026-12-07)
+
+`tools/streamd.py` + `src/stream.p8` (C64 only): a text mode stream of
+2033 byte frames (33 bytes control with flags, border/background and 25
+SID registers, 1000 screen codes, 1000 colors).  The VIC uses bank 2 with
+double buffered screens at $8000 and $8800; each screen has its control
+block in front of it and its colors behind it, so a frame is one receive
+of 2033 bytes (3 recv() calls).  Colors are copied to $d800 at the flip.
+The synthetic test pattern is a plasma with cycling colors, a frame
+counter and a sweeping bar (which shows tearing without VSYNC).
+`make run-stream STREAM_ARGS="..."` runs it.
+
+C64U is NTSC (59.8 Hz), so VSYNC caps at 59.8 fps.  120 warm-up frames
+first, not counted (a new connection starts slow, as in netbench):
+
+| CPU MHz | max fps (no vsync) | KB/s | with vsync |
+|--------:|-------------------:|-----:|-----------:|
+| 1  | 12.0  | 24.4  | 11.9 |
+| 2  | 23.5  | 47.7  | 19.9 |
+| 4  | 39.2  | 79.6  | 29.8 |
+| 8  | 60.8  | 123.6 | 59.4 |
+| 12 | 75.7  | 153.8 | 56.6 |
+| 20 | 93.2  | 189.4 | 58.1 |
+| 48 | 128.1 | 260.5 | 59.0 |
+| 64 | 127.4 | 259.1 | 59.8 |
+
+- From 8 MHz a full screen plus colors at the refresh rate works; 12-48
+  MHz runs occasionally missed a frame (a few empty reads: the network,
+  not the C64), 64 MHz held 59.8.
+- With VSYNC below the refresh rate a frame waits for the next vblank, so
+  the rate falls to the next step (60/2, 60/3...) part of the time.
+- The split layout (control, screen, colors as three receives, 5 recv()
+  calls) was about 6% slower at 20 MHz than the contiguous one.
+- Above 48 MHz the stream runs at about 260 KB/s, close to the ~290 KB/s
+  receive ceiling.
+- Without warm-up frames, short runs looked slow (41 fps with VSYNC over
+  250 frames at 20 MHz, against 59.8 steady).
