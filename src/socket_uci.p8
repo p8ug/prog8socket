@@ -3,7 +3,7 @@
 ; network target (Commodore 64 Ultimate, Ultimate 64, Ultimate-II+).
 ;
 ; The API is described in socket_base.p8, which is merged into this block.
-; Hardware access is in netdrv_uci.p8 (block 'uci').
+; Hardware access is in socket_uci_hw.p8 (block 'socket_uci_hw').
 ;
 ; UCI specifics:
 ;   - the firmware resolves host names itself during connect()
@@ -19,7 +19,7 @@
 ;   - the firmware keeps a socket until it is closed or the machine is
 ;     reset, also after the program that opened it has ended.  Programs
 ;     should close their sockets (close_all()) on every way out.  With
-;     netfeatures.TRACK_SOCKETS (net_features.p8, on by default) the open
+;     socket_features.TRACK_SOCKETS (socket_features.p8, on by default) the open
 ;     handles are also recorded in the cassette buffer, and init() closes
 ;     the ones a previous program left open (count in 'leftovers')
 ;   - send() after the peer closed (half-close) is tried, but firmware
@@ -29,8 +29,8 @@
 ;
 
 %import socket_base
-%import netdrv_uci
-%import net_features
+%import socket_uci_hw
+%import socket_features
 
 socket {
     %option ignore_unused
@@ -38,18 +38,18 @@ socket {
     str driver_name = "uci"
 
     ; largest single send() / recv()
-    const uword MAX_SEND = uci.MAX_WRITE
-    const uword MAX_RECV = uci.MAX_READ
+    const uword MAX_SEND = socket_uci_hw.MAX_WRITE
+    const uword MAX_RECV = socket_uci_hw.MAX_READ
 
     str info_buffer = "?" * 64
 
     ; detect the command interface
     sub init() -> bool {
-        if not uci.detect() {
+        if not socket_uci_hw.detect() {
             errno = ENODEV
             return false
         }
-        if netfeatures.TRACK_SOCKETS
+        if socket_features.TRACK_SOCKETS
             track_init()
         errno = EOK
         return true
@@ -57,7 +57,7 @@ socket {
 
     ; firmware identification (ASCII), e.g. "ULTIMATE-II NETWORK INTERFACE V1.0"
     sub driver_info() -> uword {
-        uword ident = uci.identify()
+        uword ident = socket_uci_hw.identify()
         if ident == 0
             return "no reply from uci"
         void strings.ncopy(ident, info_buffer, len(info_buffer) - 1)
@@ -66,7 +66,7 @@ socket {
 
     ; status text of the last firmware reply (ASCII), for diagnostics
     sub driver_status() -> uword {
-        return uci.status
+        return socket_uci_hw.status
     }
 
     str stats_buffer = "?" * 80
@@ -74,26 +74,26 @@ socket {
     ; driver counters, for diagnostics
     sub driver_stats() -> uword {
         void strings.copy("uci cmds ", stats_buffer)
-        void strings.append(stats_buffer, conv.str_uw(uci.count_commands))
+        void strings.append(stats_buffer, conv.str_uw(socket_uci_hw.count_commands))
         void strings.append(stats_buffer, " tmo ")
-        void strings.append(stats_buffer, conv.str_uw(uci.count_timeouts))
+        void strings.append(stats_buffer, conv.str_uw(socket_uci_hw.count_timeouts))
         void strings.append(stats_buffer, " rty ")
-        void strings.append(stats_buffer, conv.str_uw(uci.count_retries))
+        void strings.append(stats_buffer, conv.str_uw(socket_uci_hw.count_retries))
         void strings.append(stats_buffer, " rec ")
-        void strings.append(stats_buffer, conv.str_uw(uci.count_recoveries))
+        void strings.append(stats_buffer, conv.str_uw(socket_uci_hw.count_recoveries))
         void strings.append(stats_buffer, " drop ")
-        void strings.append(stats_buffer, conv.str_uw(uci.count_dropped))
+        void strings.append(stats_buffer, conv.str_uw(socket_uci_hw.count_dropped))
         return stats_buffer
     }
 
     ; our IPv4 address (4 bytes) from the first interface that has one
     sub local_ip(uword ip4) -> bool {
-        ubyte count = uci.interface_count()
+        ubyte count = socket_uci_hw.interface_count()
         ubyte iface = 0
         while iface < count {
-            if uci.get_ipaddr(iface) {
-                if uci.data[0] != 0 {
-                    sys.memcopy(uci.data, ip4, 4)
+            if socket_uci_hw.get_ipaddr(iface) {
+                if socket_uci_hw.data[0] != 0 {
+                    sys.memcopy(socket_uci_hw.data, ip4, 4)
                     errno = EOK
                     return true
                 }
@@ -130,20 +130,20 @@ socket {
         }
         bool ok
         if sock_type[fd] == SOCK_STREAM
-            ok = uci.open_socket(uci.NET_CMD_OPEN_TCP, host, port)
+            ok = socket_uci_hw.open_socket(socket_uci_hw.NET_CMD_OPEN_TCP, host, port)
         else if sock_port[fd] != 0
-            ok = uci.open_udp_local(host, port, sock_port[fd])
+            ok = socket_uci_hw.open_udp_local(host, port, sock_port[fd])
         else
-            ok = uci.open_socket(uci.NET_CMD_OPEN_UDP, host, port)
+            ok = socket_uci_hw.open_socket(socket_uci_hw.NET_CMD_OPEN_UDP, host, port)
         if not ok {
             set_errno()
             return false
         }
-        if sock_type[fd] == SOCK_DGRAM and uci.data_len >= 3
-            sock_port[fd] = mkword(uci.data[2], uci.data[1])
-        sock_handle[fd] = uci.data[0]
+        if sock_type[fd] == SOCK_DGRAM and socket_uci_hw.data_len >= 3
+            sock_port[fd] = mkword(socket_uci_hw.data[2], socket_uci_hw.data[1])
+        sock_handle[fd] = socket_uci_hw.data[0]
         sock_state[fd] = STATE_CONNECTED
-        if netfeatures.TRACK_SOCKETS
+        if socket_features.TRACK_SOCKETS
             track_set(fd, sock_handle[fd])
         errno = EOK
         return true
@@ -176,7 +176,7 @@ socket {
             errno = EOK
             return 0
         }
-        uword n = uci.write_socket(sock_handle[fd], buf, size)
+        uword n = socket_uci_hw.write_socket(sock_handle[fd], buf, size)
         if n == $ffff {
             set_errno()
             return SOCKET_ERROR
@@ -206,23 +206,23 @@ socket {
             errno = EINVAL
             return SOCKET_ERROR
         }
-        uword n = uci.read_socket_into(sock_handle[fd], buf, size)
-        when uci.status_code {
-            uci.S_OK, uci.S_TRUNCATED -> {
+        uword n = socket_uci_hw.read_socket_into(sock_handle[fd], buf, size)
+        when socket_uci_hw.status_code {
+            socket_uci_hw.S_OK, socket_uci_hw.S_TRUNCATED -> {
                 if n == $ffff {
                     ; older firmware: "nothing yet" with an OK status
                     errno = EWOULDBLOCK
                     return SOCKET_ERROR
                 }
                 errno = EOK
-                if uci.status_code == uci.S_TRUNCATED
+                if socket_uci_hw.status_code == socket_uci_hw.S_TRUNCATED
                     errno = EMSGSIZE
                 return n
             }
-            uci.S_CLOSED -> {
+            socket_uci_hw.S_CLOSED -> {
                 ; the firmware has closed its socket already
                 sock_state[fd] = STATE_EOF
-                if netfeatures.TRACK_SOCKETS
+                if socket_features.TRACK_SOCKETS
                     track_set(fd, $ff)
                 errno = EOK
                 return 0
@@ -242,7 +242,7 @@ socket {
         ubyte handle = sock_handle[fd]
         when sock_state[fd] {
             STATE_CONNECTED -> {
-                if not uci.close_socket(handle) {
+                if not socket_uci_hw.close_socket(handle) {
                     set_errno()
                     ok = false
                 }
@@ -253,13 +253,13 @@ socket {
                 ; ours.  Older firmware may still hold it.  Only close it when
                 ; no other open socket of ours uses the same handle.
                 if not handle_in_use(fd, handle)
-                    void uci.close_socket(handle)
+                    void socket_uci_hw.close_socket(handle)
             }
             STATE_LISTENING -> {
-                void uci.listener_stop()
+                void socket_uci_hw.listener_stop()
             }
         }
-        if netfeatures.TRACK_SOCKETS
+        if socket_features.TRACK_SOCKETS
             track_set(fd, $ff)
         free_fd(fd)
         return ok
@@ -283,13 +283,13 @@ socket {
             errno = EINVAL
             return false
         }
-        if not uci.listener_start(port) {
+        if not socket_uci_hw.listener_start(port) {
             set_errno()
             return false
         }
-        ubyte state = uci.listener_state()
-        if state == uci.LISTENER_BIND_ERROR or state == uci.LISTENER_PORT_IN_USE {
-            void uci.listener_stop()
+        ubyte state = socket_uci_hw.listener_state()
+        if state == socket_uci_hw.LISTENER_BIND_ERROR or state == socket_uci_hw.LISTENER_PORT_IN_USE {
+            void socket_uci_hw.listener_stop()
             errno = EADDRINUSE
             return false
         }
@@ -307,18 +307,18 @@ socket {
             errno = EINVAL
             return INVALID_SOCKET
         }
-        ubyte state = uci.listener_state()
-        if state == uci.LISTENER_LISTENING {
+        ubyte state = socket_uci_hw.listener_state()
+        if state == socket_uci_hw.LISTENER_LISTENING {
             errno = EWOULDBLOCK
             return INVALID_SOCKET
         }
-        if state != uci.LISTENER_CONNECTED {
+        if state != socket_uci_hw.LISTENER_CONNECTED {
             set_errno()
             if errno == EOK
                 errno = EIO
             return INVALID_SOCKET
         }
-        ubyte handle = uci.listener_socket()
+        ubyte handle = socket_uci_hw.listener_socket()
         if handle == $ff {
             set_errno()
             return INVALID_SOCKET
@@ -328,16 +328,16 @@ socket {
             return INVALID_SOCKET
         sock_handle[newfd] = handle
         sock_state[newfd] = STATE_CONNECTED
-        if netfeatures.TRACK_SOCKETS
+        if socket_features.TRACK_SOCKETS
             track_set(newfd, handle)
         errno = EOK
         return newfd
     }
 
     ; ------------------------------------------------------------------
-    ; record of open firmware handles (netfeatures.TRACK_SOCKETS)
+    ; record of open firmware handles (socket_features.TRACK_SOCKETS)
     ; ------------------------------------------------------------------
-    ; At netplatform.TRACK_ADDR: "LNET" (ascii), the firmware handle of
+    ; At socket_platform.TRACK_ADDR: "LNET" (ascii), the firmware handle of
     ; each fd ($ff: none), and a check byte over all of it.  Memory that
     ; does not have the signature and the right check byte is not ours.
 
@@ -346,7 +346,7 @@ socket {
 
     ; close what an earlier program left open, then start a new record
     sub track_init() {
-        uword rec = netplatform.TRACK_ADDR
+        uword rec = socket_platform.TRACK_ADDR
         leftovers = 0
         if @(rec) == $4c and @(rec + 1) == $4e and @(rec + 2) == $45 and @(rec + 3) == $54
                 and @(rec + TRACK_SIZE - 1) == track_check() {
@@ -354,7 +354,7 @@ socket {
             for fd in 0 to MAX_SOCKETS - 1 {
                 ubyte handle = @(rec + 4 + fd)
                 if handle != $ff {
-                    void uci.close_socket(handle)
+                    void socket_uci_hw.close_socket(handle)
                     leftovers++
                 }
             }
@@ -368,8 +368,8 @@ socket {
     }
 
     sub track_set(ubyte fd, ubyte handle) {
-        @(netplatform.TRACK_ADDR + 4 + fd) = handle
-        @(netplatform.TRACK_ADDR + TRACK_SIZE - 1) = track_check()
+        @(socket_platform.TRACK_ADDR + 4 + fd) = handle
+        @(socket_platform.TRACK_ADDR + TRACK_SIZE - 1) = track_check()
     }
 
     ; the check byte: the record's bytes, each rotated in
@@ -377,18 +377,18 @@ socket {
         ubyte check = $a5
         ubyte i
         for i in 0 to TRACK_SIZE - 2 {
-            check = (check << 1 | check >> 7) ^ @(netplatform.TRACK_ADDR + i)
+            check = (check << 1 | check >> 7) ^ @(socket_platform.TRACK_ADDR + i)
         }
         return check
     }
 
     ; translate the last UCI status into errno (EIO if it was OK)
     sub set_errno() {
-        uword e = uci.status_errno
-        when uci.status_code {
-            uci.S_OK -> errno = EIO
-            uci.S_CLOSED -> errno = ECONNRESET
-            uci.S_NO_DATA -> {
+        uword e = socket_uci_hw.status_errno
+        when socket_uci_hw.status_code {
+            socket_uci_hw.S_OK -> errno = EIO
+            socket_uci_hw.S_CLOSED -> errno = ECONNRESET
+            socket_uci_hw.S_NO_DATA -> {
                 ; "02,NO DATA: <errno>" carries any failed receive: only
                 ; EWOULDBLOCK (11) means "nothing yet"
                 when e {
@@ -399,8 +399,8 @@ socket {
                     else -> errno = EIO
                 }
             }
-            uci.S_TRUNCATED -> errno = EMSGSIZE
-            uci.S_CONNECT_ERROR -> {
+            socket_uci_hw.S_TRUNCATED -> errno = EMSGSIZE
+            socket_uci_hw.S_CONNECT_ERROR -> {
                 ; lwIP / newlib errno numbers
                 when e {
                     110, 116 -> errno = ETIMEDOUT
@@ -408,7 +408,7 @@ socket {
                     else -> errno = ECONNREFUSED
                 }
             }
-            uci.S_SEND_ERROR -> {
+            socket_uci_hw.S_SEND_ERROR -> {
                 when e {
                     9 -> errno = EBADF
                     104, 113 -> errno = ECONNRESET
@@ -416,13 +416,13 @@ socket {
                     else -> errno = EIO
                 }
             }
-            uci.S_UNKNOWN_CMD -> errno = EOPNOTSUPP
-            uci.S_INVALID, uci.S_OUT_OF_RANGE -> errno = EINVAL
-            uci.S_NO_INTERFACE -> errno = ENETDOWN
-            uci.S_UNRESOLVED -> errno = EHOSTUNREACH
-            uci.S_NO_SOCKET -> errno = EMFILE
-            uci.S_PORT_IN_USE -> errno = EADDRINUSE
-            uci.STATUS_TIMEOUT -> errno = ETIMEDOUT
+            socket_uci_hw.S_UNKNOWN_CMD -> errno = EOPNOTSUPP
+            socket_uci_hw.S_INVALID, socket_uci_hw.S_OUT_OF_RANGE -> errno = EINVAL
+            socket_uci_hw.S_NO_INTERFACE -> errno = ENETDOWN
+            socket_uci_hw.S_UNRESOLVED -> errno = EHOSTUNREACH
+            socket_uci_hw.S_NO_SOCKET -> errno = EMFILE
+            socket_uci_hw.S_PORT_IN_USE -> errno = EADDRINUSE
+            socket_uci_hw.STATUS_TIMEOUT -> errno = ETIMEDOUT
             else -> errno = EIO
         }
     }

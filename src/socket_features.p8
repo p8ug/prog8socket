@@ -2,16 +2,16 @@
 ; Switches for optional features of the socket library.
 ;
 ; These are the defaults.  A program that wants others puts its own
-; net_features.p8 (with the same block name and every const) in a directory
+; socket_features.p8 (with the same block name and every const) in a directory
 ; that comes before src in -srcdirs; the library uses whichever it finds
 ; first.  The switches are constants: the code for a feature that is off is
 ; left out of the program.
 ;
-netfeatures {
+socket_features {
     %option ignore_unused
 
     ; UCI (C64/C128): remember the firmware handles of open sockets in the
-    ; cassette buffer (netplatform.TRACK_ADDR), and in init() close the ones
+    ; cassette buffer (socket_platform.TRACK_ADDR), and in init() close the ones
     ; a previous program left open.  The firmware keeps a socket until it is
     ; closed or the machine is reset, and has only about ten: a program that
     ; exits without closing its sockets, run a few times, leaves none (also

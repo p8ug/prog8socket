@@ -10,7 +10,7 @@
 %zeropage basicsafe
 %import textio
 %import conv
-%import net_platform
+%import socket_platform
 %import clock_platform
 
 main {

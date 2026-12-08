@@ -6,7 +6,7 @@
 ;
 %zeropage basicsafe
 %import textio
-%import net_platform
+%import socket_platform
 %import nettest_config
 
 main {

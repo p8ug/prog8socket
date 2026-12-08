@@ -1,12 +1,12 @@
 ;
 ; Socket library: driver for the Commander X16 "Calypso" board.
 ;
-; Uses the net.bin driver loaded at $A000 (see netdrv_calypso.p8, block
-; 'calypso'; source: https://codeberg.org/smrobtzz/x16-esp-fw ).
+; Uses the net.bin driver loaded at $A000 (see socket_calypso_hw.p8, block
+; 'socket_calypso_hw'; source: https://codeberg.org/smrobtzz/x16-esp-fw ).
 ; The API is described in socket_base.p8, which is merged into this block.
 ;
 ; UNTESTED on hardware: this follows the old socket_calypso code and the
-; net.bin interface as documented in netdrv_calypso.p8.
+; net.bin interface as documented in socket_calypso_hw.p8.
 ;
 ; Calypso specifics:
 ;   - net.bin has 4 sockets (0-3) chosen by the caller; the socket table
@@ -17,7 +17,7 @@
 ;
 
 %import socket_base
-%import netdrv_calypso
+%import socket_calypso_hw
 
 socket {
     %option ignore_unused
@@ -32,7 +32,7 @@ socket {
     uword connect_timeout = 10 * 60
 
     sub init() -> bool {
-        if not calypso.load() {
+        if not socket_calypso_hw.load() {
             errno = ENODEV
             return false
         }
@@ -79,9 +79,9 @@ socket {
     ; net.bin status flags of one socket
     sub hw_status(ubyte hw) -> ubyte {
         sys.set_irqd()
-        calypso.net_poll()
+        socket_calypso_hw.net_poll()
         sys.clear_irqd()
-        return calypso.poll.socket[hw]
+        return socket_calypso_hw.poll.socket[hw]
     }
 
     sub bind(ubyte fd, uword port) -> bool {
@@ -107,24 +107,24 @@ socket {
             return false
         }
         ; name or dotted ip -> address in zero page, where open() takes it
-        calypso.gethostbyname.buf = host
-        calypso.gethostbyname.buf_sz = strings.length(host)
-        calypso.net_gethostbyname()
+        socket_calypso_hw.gethostbyname.buf = host
+        socket_calypso_hw.gethostbyname.buf_sz = strings.length(host)
+        socket_calypso_hw.net_gethostbyname()
 
-        calypso.open.ip_ty = calypso.IP_V4
-        calypso.open.socket_arg0 = lsb(port)
-        calypso.open.socket_arg1 = msb(port)
-        calypso.open.socket = hw
-        calypso.open.socket_ty = calypso.SOCK_TCP
-        calypso.net_open()
+        socket_calypso_hw.open.ip_ty = socket_calypso_hw.IP_V4
+        socket_calypso_hw.open.socket_arg0 = lsb(port)
+        socket_calypso_hw.open.socket_arg1 = msb(port)
+        socket_calypso_hw.open.socket = hw
+        socket_calypso_hw.open.socket_ty = socket_calypso_hw.SOCK_TCP
+        socket_calypso_hw.net_open()
 
         uword t0 = cbm.RDTIM16()
         repeat {
-            if (hw_status(hw) & calypso.SOCK_STAT_CONNECTED) != 0
+            if (hw_status(hw) & socket_calypso_hw.SOCK_STAT_CONNECTED) != 0
                 break
             if cbm.RDTIM16() - t0 >= connect_timeout {
-                calypso.close.socket = hw
-                calypso.net_close()
+                socket_calypso_hw.close.socket = hw
+                socket_calypso_hw.net_close()
                 errno = ETIMEDOUT
                 return false
             }
@@ -151,12 +151,12 @@ socket {
             errno = EOK
             return 0
         }
-        calypso.send.socket = sock_handle[fd]
-        calypso.send.buf_sz = size
-        calypso.send.buf = buf
-        calypso.net_send()
+        socket_calypso_hw.send.socket = sock_handle[fd]
+        socket_calypso_hw.send.buf_sz = size
+        socket_calypso_hw.send.buf = buf
+        socket_calypso_hw.net_send()
         errno = EOK
-        return calypso.send.sent_sz
+        return socket_calypso_hw.send.sent_sz
     }
 
     sub recv(ubyte fd, uword buf, uword size) -> uword {
@@ -177,19 +177,19 @@ socket {
             return SOCKET_ERROR
         }
         ubyte hw = sock_handle[fd]
-        calypso.recv.socket = hw
-        calypso.recv.buf_sz = size
-        calypso.recv.buf = buf
+        socket_calypso_hw.recv.socket = hw
+        socket_calypso_hw.recv.buf_sz = size
+        socket_calypso_hw.recv.buf = buf
         sys.set_irqd()
-        calypso.net_recv()
+        socket_calypso_hw.net_recv()
         sys.clear_irqd()
-        ubyte n = calypso.recv.recv_sz
+        ubyte n = socket_calypso_hw.recv.recv_sz
         if n != 0 {
             errno = EOK
             return n
         }
         ; nothing: still connected means "no data yet"
-        if (hw_status(hw) & calypso.SOCK_STAT_CONNECTED) == 0 {
+        if (hw_status(hw) & socket_calypso_hw.SOCK_STAT_CONNECTED) == 0 {
             sock_state[fd] = STATE_EOF
             errno = EOK
             return 0
@@ -202,8 +202,8 @@ socket {
         if not valid_fd(fd)
             return false
         if sock_state[fd] == STATE_CONNECTED or sock_state[fd] == STATE_EOF {
-            calypso.close.socket = sock_handle[fd]
-            calypso.net_close()
+            socket_calypso_hw.close.socket = sock_handle[fd]
+            socket_calypso_hw.net_close()
         }
         free_fd(fd)
         errno = EOK

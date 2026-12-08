@@ -47,7 +47,7 @@
 ;
 ; A program should close its sockets on every way out: the network hardware
 ; may keep sockets that are not closed until the machine is reset, and has
-; only a few (see the driver, and TRACK_SOCKETS in net_features.p8).  The
+; only a few (see the driver, and TRACK_SOCKETS in socket_features.p8).  The
 ; easy way is a defer right after init(); it also runs on sys.exit() and
 ; costs about 130 bytes (45 when the program already has a defer):
 ;

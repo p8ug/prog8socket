@@ -3,9 +3,9 @@
 ; See https://codeberg.org/smrobtzz/x16-esp-fw/src/branch/main/x16/net/net.p8
 ; socket_calypso.p8 builds the portable socket API on top of it.
 ;
-%import lib
+%import socket_loader
 
-calypso {
+socket_calypso_hw {
     %option ignore_unused
 
     const byte IP_V4 = 4
@@ -118,9 +118,9 @@ calypso {
     }
     extsub $a00f = net_gethostbyname() clobbers(A,X,Y)
 
-    ; use lib.loadbank() to load into $A000
+    ; use socket_loader.loadbank() to load into $A000
     sub load() -> bool {
-        bool result = lib.loadbank($a000, "//:net.bin", false)
+        bool result = socket_loader.loadbank($a000, "//:net.bin", false)
         ; cleanup.
         return result
     }

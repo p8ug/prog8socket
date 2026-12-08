@@ -10,7 +10,7 @@
 %import textio
 
 ; local modules
-%import net_platform
+%import socket_platform
 %import nk_platform
 
 main {

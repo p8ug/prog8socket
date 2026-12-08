@@ -52,10 +52,10 @@ CONFIG	= build/gen/nettest_config.p8
 PROGSC64  = build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
-LIBSRCS	= src/socket_base.p8 src/lib.p8
-LIBSRCS	+= src/net_features.p8
-SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/netdrv_uci.p8 src/c64/net_platform.p8 demo/c64/nk_platform.p8 demo/c64/clock_platform.p8 $(CONFIG)
-SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/netdrv_calypso.p8 src/cx16/net_platform.p8 demo/cx16/nk_platform.p8 demo/cx16/clock_platform.p8 $(CONFIG)
+LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
+LIBSRCS	+= src/socket_features.p8
+SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/socket_uci_hw.p8 src/c64/socket_platform.p8 demo/c64/nk_platform.p8 demo/c64/clock_platform.p8 $(CONFIG)
+SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/socket_calypso_hw.p8 src/cx16/socket_platform.p8 demo/cx16/nk_platform.p8 demo/cx16/clock_platform.p8 $(CONFIG)
 
 .PHONY: all build check nettest run-nettest run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
@@ -78,7 +78,7 @@ build/%cx16.prg: demo/%.p8 $(SRCSCX16) | build
 
 # syntax / semantic check of every program with both compilers
 # ("condition is always true" is left out: the feature switches in
-# net_features.p8 are constants on purpose, so the code they turn off folds away)
+# socket_features.p8 are constants on purpose, so the code they turn off folds away)
 check: $(CONFIG)
 	@for pt in main:c64 main:cx16 nk:c64 nk:cx16 nettest:c64 nettest:cx16 ntp:c64 ntp:cx16 \
 			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16; do \

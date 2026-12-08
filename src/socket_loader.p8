@@ -6,7 +6,7 @@
 %import diskio
 %import textio
 
-lib {
+socket_loader {
     %option ignore_unused
 
     const ubyte JMP_SLOT0 = $00

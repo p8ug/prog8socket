@@ -4,9 +4,9 @@
 ;
 %import socket_uci
 
-netplatform {
+socket_platform {
     %option ignore_unused
     ; where the UCI driver keeps its record of open firmware handles
-    ; (netfeatures.TRACK_SOCKETS): the C128's cassette buffer
+    ; (socket_features.TRACK_SOCKETS): the C128's cassette buffer
     const uword TRACK_ADDR = $0b00
 }

@@ -56,7 +56,7 @@
 %import textio
 %import conv
 %import strings
-%import net_platform
+%import socket_platform
 %import nettest_config
 
 main {

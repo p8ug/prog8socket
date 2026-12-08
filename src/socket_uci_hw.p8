@@ -5,17 +5,17 @@
 ; Ultimate-II+.  Reference: uci_docs/ (Command Interface Register API v1.1,
 ; UCI Network Target v1.0) and the firmware source network_target.cc.
 ;
-; Every command is one complete transaction in uci.command():
+; Every command is one complete transaction in socket_uci_hw.command():
 ;   bring the interface to idle, write the command, push it, wait for the
 ;   reply (with a timeout that aborts the command), read the data and status
 ;   queues (following Data More blocks) and acknowledge.
 ;
 ; After a command returns:
-;   uci.data          reply data, uci.data_len bytes (null terminated)
-;   uci.status        reply status text, null terminated ("00,OK")
-;   uci.status_code   the two digit status number, 0 = OK, or one of
+;   socket_uci_hw.data          reply data, socket_uci_hw.data_len bytes (null terminated)
+;   socket_uci_hw.status        reply status text, null terminated ("00,OK")
+;   socket_uci_hw.status_code   the two digit status number, 0 = OK, or one of
 ;                     STATUS_TIMEOUT / STATUS_PROTOCOL / STATUS_NONE
-;   uci.status_errno  the number after the ':' in the status text, or 0
+;   socket_uci_hw.status_errno  the number after the ':' in the status text, or 0
 ;                     ("02,NO DATA: 11" -> code 2, errno 11)
 ;
 ; This module knows nothing about sockets; socket_uci.p8 builds the
@@ -24,7 +24,7 @@
 
 %import strings
 
-uci {
+socket_uci_hw {
     %option ignore_unused
 
     ; registers
