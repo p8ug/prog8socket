@@ -48,14 +48,14 @@ SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2
 PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
-PROGSC64  = build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg
-PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg
+PROGSC64  = build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg
+PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/lib.p8
 SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/netdrv_uci.p8 src/c64/net_platform.p8 src/c64/nk_platform.p8 src/c64/clock_platform.p8 $(CONFIG)
 SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/netdrv_calypso.p8 src/cx16/net_platform.p8 src/cx16/nk_platform.p8 src/cx16/clock_platform.p8 $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -77,7 +77,7 @@ build/%cx16.prg: src/%.p8 $(SRCSCX16) | build
 # syntax / semantic check of every program with both compilers
 check: $(CONFIG)
 	@for pt in main:c64 main:cx16 nk:c64 nk:cx16 nettest:c64 nettest:cx16 ntp:c64 ntp:cx16 \
-			netbench:c64 netbench:cx16 stream:c64; do \
+			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16; do \
 		p=$${pt%:*}; t=$${pt#*:}; \
 		{ \
 			echo "check $$p ($$t)"; \
@@ -94,6 +94,12 @@ nettest: build/nettestc64.prg
 run-nettest: build/nettestc64.prg
 	PORT=$(PORT) tools/c64u_nettest.sh build/nettestc64.prg
 
+# connection soak test on the C64 Ultimate (see src/soak.p8)
+SOAK_MINUTES ?= 30
+run-soak: build/soakc64.prg
+	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
+		tools/c64u_nettest.sh build/soakc64.prg --soak-minutes $(SOAK_MINUTES)
+
 clean:
 	$(RM) build/*
 
@@ -104,6 +110,7 @@ disk: $(PROGSC64)
 	c1541 -attach $(DISK) -write build/nettestc64.prg nettest,p > /dev/null
 	c1541 -attach $(DISK) -write build/ntpc64.prg ntp,p > /dev/null
 	c1541 -attach $(DISK) -write build/streamc64.prg stream,p > /dev/null
+	c1541 -attach $(DISK) -write build/soakc64.prg soak,p > /dev/null
 
 emu:
 	$(EMU)

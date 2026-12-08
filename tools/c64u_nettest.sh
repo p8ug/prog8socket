@@ -2,7 +2,7 @@
 #
 # Run the nettest client on a C64 Ultimate against a local nettestd.
 #
-#   tools/c64u_nettest.sh [program.prg]
+#   tools/c64u_nettest.sh [program.prg] [nettestd options...]
 #
 # Starts tools/nettestd.py, uploads and runs the program with the c64u tool,
 # waits for the client to report DONE, prints the results and exits with
@@ -14,12 +14,13 @@
 # the c64u tool, which needs a GUI session on macOS).
 #
 PRG=${1:-build/nettestc64.prg}
+[ $# -gt 0 ] && shift
 LOG=${LOG:-build/nettest.log}
 TIMEOUT=${TIMEOUT:-300}
 PORT=${PORT:-6464}
 HERE=$(dirname "$0")
 
-python3 "$HERE/nettestd.py" --port "$PORT" --exit-on-done --timeout "$TIMEOUT" > "$LOG" 2>&1 &
+python3 "$HERE/nettestd.py" --port "$PORT" --exit-on-done --timeout "$TIMEOUT" "$@" > "$LOG" 2>&1 &
 SRV=$!
 trap 'kill $SRV 2>/dev/null' INT TERM
 

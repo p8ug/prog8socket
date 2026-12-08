@@ -13,6 +13,9 @@ TCP commands (port PORT, default 6464):
   LOG <text>            -> nothing, prints "[c64] text"   (stays in line mode)
   RESULT <text>         -> nothing, prints and records it (stays in line mode)
   DONE <pass> <fail>    -> "BYE", prints a summary, closes
+  SOAKTIME              -> "OK SOAKTIME <minutes>" (--soak-minutes, for src/soak.p8);
+                           the connection then has no idle timeout (it is the soak
+                           test's log connection)
   ECHO                  -> "OK ECHO", then echoes raw bytes until the client closes
   SOURCE <n> [ms]       -> "OK SOURCE <n>", sends n pattern bytes, then closes.
                            With ms, pauses ms milliseconds between 256 byte pieces.
@@ -77,6 +80,9 @@ class Server:
         self.results = []
         self.done_event = asyncio.Event()
         self.done_summary = None
+        self.open_now = 0
+        self.open_max = 0
+        self.no_idle = set()        # connection ids without an idle timeout
 
     def log(self, cid, msg):
         print(f"{ts()} [{cid:>3}] {msg}", flush=True)
@@ -99,6 +105,8 @@ class Server:
         cid = self.conn_id
         peer = writer.get_extra_info("peername")
         self.log(cid, f"connect from {peer[0]}:{peer[1]}")
+        self.open_now += 1
+        self.open_max = max(self.open_max, self.open_now)
         try:
             await self.line_mode(cid, reader, writer, peer)
         except (ConnectionResetError, BrokenPipeError) as e:
@@ -113,13 +121,15 @@ class Server:
                 await writer.wait_closed()
             except Exception:
                 pass
+            self.open_now -= 1
+            self.no_idle.discard(cid)
             self.log(cid, "closed")
 
-    async def readline(self, reader):
+    async def readline(self, reader, idle=None):
         """Read a line ending in LF (CR ignored).  None on EOF."""
         buf = bytearray()
         while True:
-            b = await asyncio.wait_for(reader.read(1), timeout=self.args.idle)
+            b = await asyncio.wait_for(reader.read(1), timeout=idle)
             if not b:
                 return None if not buf else buf.decode("latin-1")
             if b == b"\n":
@@ -135,7 +145,7 @@ class Server:
 
     async def line_mode(self, cid, reader, writer, peer):
         while True:
-            line = await self.readline(reader)
+            line = await self.readline(reader, None if cid in self.no_idle else self.args.idle)
             if line is None:
                 self.log(cid, "EOF in line mode")
                 return
@@ -148,6 +158,9 @@ class Server:
 
             if cmd == "PING":
                 await self.send_line(cid, writer, "PONG")
+            elif cmd == "SOAKTIME":
+                self.no_idle.add(cid)
+                await self.send_line(cid, writer, f"OK SOAKTIME {self.args.soak_minutes}")
             elif cmd == "LOG":
                 print(f"{ts()} [c64] {line[4:]}", flush=True)
             elif cmd == "RESULT":
@@ -279,6 +292,8 @@ class Server:
     def print_summary(self):
         print("=" * 60, flush=True)
         print(f"C64 test run finished: {self.done_summary}", flush=True)
+        print(f"server: {self.conn_id} connections, at most {self.open_max} open at once, "
+              f"{self.open_now} open now", flush=True)
         for r in self.results:
             print(f"  {r}", flush=True)
         print("=" * 60, flush=True)
@@ -363,6 +378,7 @@ async def main():
     ap.add_argument("--port", type=int, default=6464, help="TCP and UDP port")
     ap.add_argument("--idle", type=float, default=60, help="idle timeout per connection, seconds")
     ap.add_argument("-v", "--verbose", action="store_true", help="hex dump data")
+    ap.add_argument("--soak-minutes", type=int, default=30, help="how long src/soak.p8 runs (SOAKTIME)")
     ap.add_argument("--exit-on-done", action="store_true",
                     help="exit after a client sends DONE (exit code 0 if it reported no failures)")
     ap.add_argument("--timeout", type=float, default=0,

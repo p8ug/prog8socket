@@ -493,3 +493,24 @@ Trailer and bison clip with sound, realtime: no underruns, nothing dropped.
 The C64U's own audio stream needs wired Ethernet (it is on WiFi), so the
 sound was checked by reading the ring back (a test tone's samples match
 the server's bytes), not by ear.
+
+## Connection soak (2026-12-07)
+
+`make run-soak SOAK_MINUTES=30` (src/soak.p8, 64 MHz, WiFi): 45739 cycles
+of echo / source / abandon connections in 30 minutes, one failure.
+
+- No leak: the firmware gave every connection handle 7, the library always
+  fd 1; no UCI timeouts, retries or recoveries; the log connection stayed
+  up (idle between reports) the whole time.
+- No slowdown: 39.8, 40.6, 39.8 and 35.2 ms a cycle per quarter of the
+  run (windows of 100 cycles up to 116 ms: WiFi).
+- The one failure (cycle 6155): the connection opened, but the C64's
+  "SOURCE 600" line reached the server 8.6 s later, after the C64 had
+  given up (5 s timeout).  A lost first data segment and the Ultimate's
+  TCP retransmit backoff (it looks like a 3 s initial timeout, then 6 s);
+  the next cycle was fine.  Rare (1 in 45000), but a program that sends a
+  request and waits 5 s for the answer can see it.
+- 142 of the ~15000 "abandon" cycles ended with a reset on the server
+  (closing with the echo unread makes the firmware send RST, as BSD
+  stacks do); the others closed normally.  No other odd endings.
+- The driver's command counter is 16 bits and wraps on runs this long.
