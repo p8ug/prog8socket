@@ -4,11 +4,23 @@ streamd - stream screen, color and SID data to a C64 (src/stream.p8).
 
 Protocol (TCP, default port 6465):
 
-  C64:    "STREAM TEXT 1\\n"       mode and protocol version
-  server: "OK TEXT 1 <layout>\\n"  C (contiguous) or S (split): the C64's receive
-                                  strategy; the bytes sent are the same
-  then frames, each three fixed size parts with no headers in between, so
-  the C64 can receive every part straight to where it belongs:
+  C64:    "STREAM 2\\n"                protocol version 2 (text, hires, multi)
+  server: "OK <mode> 2 <layout>\\n"    mode TEXT, HIRES or MULTI (--mode); layout
+                                       C (contiguous) or S (split): the C64's
+                                       receive strategy, the bytes are the same
+  (version 1, "STREAM TEXT 1" -> "OK TEXT 1 <layout>", is text only)
+
+  then frames, each fixed size parts with no headers in between, so the C64
+  can receive every part straight to where it belongs:
+
+    TEXT   control 33, screen codes 1000, colors 1000           (2033 bytes)
+    HIRES  control 33, screen 1000 (two colors per 8x8 cell:
+           high nibble for set bits, low for clear), bitmap 8000 (9033 bytes)
+    MULTI  control 33, screen 1000 (colors 01 / 10 per 4x8 cell),
+           color RAM 1000 (color 11), bitmap 8000; background
+           (color 00) in control byte 6                        (10033 bytes)
+
+  The parts:
 
     A  control, 33 bytes
          0-1   "CS" (magic, checked by the C64)
@@ -24,12 +36,13 @@ Protocol (TCP, default port 6465):
          6     background color
          7     reserved (0)
          8-32  SID registers $d400-$d418
-    B  screen, 1000 bytes of screen codes
-    C  color, 1000 bytes (low nibble used)
+    screen, color: 1000 bytes each; bitmap: 8000 bytes in the C64's order
+    (8 bytes per 8x8 cell, cells left to right, rows top to bottom)
 
-  With layout C the C64 receives a whole frame at once, so the END block is
-  padded to a full frame (2033 bytes); with S it is just the 33 bytes.
-  COLOR_DIRECT only works with S.
+  The C64 receives control, screen and colors in one go (layout C; the
+  bitmap separately), so the END block is padded to that size: 2033 bytes
+  for TEXT and MULTI, 1033 for HIRES; with layout S (TEXT only) it is just
+  the 33 bytes.  COLOR_DIRECT only works with S.
 
   After END the C64 restores its display and sends
   "STATS <frames> <jiffies> <reads> <empty>\\n"; the server prints a summary
@@ -45,11 +58,13 @@ Sources:
            8x8 cell the character and color that look most like it (needs
            ffmpeg and numpy).  --vfps sets the video frame rate; with
            --realtime (default) frames are dropped when the C64 falls behind,
-           so the video keeps its speed.
+           so the video keeps its speed.  HIRES and MULTI need a video
+           source (default: --lavfi mandelbrot).
 
 Examples:
   python3 tools/streamd.py --lavfi mandelbrot --vfps 30
   python3 tools/streamd.py --video movie.mp4 --loop --vfps 30
+  python3 tools/streamd.py --mode multi --video movie.mp4 --vfps 15
 """
 
 import argparse
@@ -154,11 +169,22 @@ class VideoSource:
         self.np = numpy
         background = None if args.background == "auto" else int(args.background)
         colors = [int(c) for c in args.colors.split(",")] if args.colors else None
-        self.conv = petscii.Converter(args.chargen, background, colors=colors,
-                                      glyphs=petscii.GLYPH_SETS[args.glyphs],
-                                      lowercase=args.charset == "lower", space=args.space)
+        self.mode = args.mode
+        self.width = 320
+        if args.mode == "hires":
+            self.conv = petscii.HiresConverter(space=args.space, dither=args.dither)
+        elif args.mode == "multi":
+            self.conv = petscii.MultiConverter(space=args.space, dither=args.dither, background=background)
+            self.width = 160
+        else:
+            self.conv = petscii.Converter(args.chargen, background, colors=colors,
+                                          glyphs=petscii.GLYPH_SETS[args.glyphs],
+                                          lowercase=args.charset == "lower", space=args.space)
         vf = (f"fps={args.vfps},scale=320:200:force_original_aspect_ratio=decrease:flags=area,"
-              f"pad=320:200:(ow-iw)/2:(oh-ih)/2,eq=saturation={args.saturation}:contrast={args.contrast}")
+              f"pad=320:200:(ow-iw)/2:(oh-ih)/2,eq=saturation={args.saturation}:contrast={args.contrast}"
+              f":gamma={args.gamma}")
+        if self.width != 320:
+            vf += f",scale={self.width}:200:flags=area"     # multicolor pixels are two wide
         cmd = ["ffmpeg", "-loglevel", "error", "-nostdin"]
         if args.lavfi:
             cmd += ["-f", "lavfi", "-i", args.lavfi]
@@ -170,7 +196,7 @@ class VideoSource:
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
         self.fps = args.vfps
         self.realtime = args.realtime
-        self.frame_bytes = 320 * 200 * 3
+        self.frame_bytes = self.width * 200 * 3
         self.index = 0          # next video frame to read
         self.start = None
         self.dropped = 0
@@ -182,7 +208,7 @@ class VideoSource:
 
     def convert(self, raw):
         t0 = time.perf_counter()
-        rgb = self.np.frombuffer(raw, dtype=self.np.uint8).reshape(200, 320, 3)
+        rgb = self.np.frombuffer(raw, dtype=self.np.uint8).reshape(200, self.width, 3)
         out = self.conv.convert(rgb)
         self.convert_time += time.perf_counter() - t0
         return out
@@ -269,12 +295,17 @@ class Streamer:
         a = self.args
         hello = await readline(reader, 10)
         self.log(f"<- {hello}")
-        parts = hello.upper().split()
-        if len(parts) < 3 or parts[0] != "STREAM" or parts[1] != "TEXT":
-            writer.write(b"ERR expected STREAM TEXT 1\n")
+        words = hello.upper().split()
+        version = 2 if words[:2] == ["STREAM", "2"] else 1 if words[:3] == ["STREAM", "TEXT", "1"] else 0
+        mode = a.mode
+        if version == 0 or (version == 1 and mode != "text"):
+            writer.write(f"ERR expected STREAM 2 (or STREAM TEXT 1 for --mode text)\n".encode())
             return
-        layout = "S" if a.layout == "split" else "C"
-        writer.write(f"OK TEXT 1 {layout}\n".encode())
+        layout = "S" if a.layout == "split" and mode == "text" else "C"
+        writer.write(f"OK {mode.upper()} {version} {layout}\n".encode())
+        # parts after the control block, and what the C64 takes in its first receive
+        first = {"text": 2 * CELLS if layout == "C" else 0, "hires": CELLS, "multi": 2 * CELLS}[mode]
+        frame_size = CTRL_SIZE + {"text": 2 * CELLS, "hires": CELLS + 8000, "multi": 2 * CELLS + 8000}[mode]
 
         flags = 0
         if a.vsync:
@@ -288,9 +319,11 @@ class Streamer:
         if a.color_direct and layout == "C":
             self.log("color_direct needs --layout split: ignored")
             flags &= ~FLAG_COLOR_DIRECT
-        self.log(f"streaming {a.frames or 'endless'} frames, layout={a.layout} vsync={a.vsync} sid={a.sid} "
+        self.log(f"streaming {a.frames or 'endless'} frames, mode={mode} layout={layout} vsync={a.vsync} sid={a.sid} "
                  f"color_direct={a.color_direct} fps={a.fps or 'max'}")
 
+        if mode != "text" and not (a.video or a.lavfi):
+            a.lavfi = "mandelbrot=size=640x400:rate=30"
         video = bool(a.video or a.lavfi)
         if video and a.realtime:
             # Keep little unsent data queued, so drain() waits when the C64
@@ -314,11 +347,11 @@ class Streamer:
                 if parts is None:
                     self.log("end of video")
                     break
-                screen, color = parts
                 sid = sid_regs(t) if a.sid else silent
                 f = flags | (FLAG_WARMUP if t < a.warmup else 0)
                 bg = source.background
-                frame = control(t, f, bg, bg, sid) + screen + color
+                border = 0 if mode == "hires" else bg
+                frame = control(t, f, border, bg, sid) + b"".join(parts)
                 writer.write(frame)
                 await writer.drain()
                 t += 1
@@ -330,8 +363,7 @@ class Streamer:
             source.close()
         # silence the SID with the END block
         end = control(t, FLAG_END | (FLAG_SID if a.sid else 0), 14, 6, silent)
-        if layout == "C":
-            end += bytes(2 * CELLS)
+        end += bytes(first)
         writer.write(end)
         await writer.drain()
         sent = time.monotonic() - t0
@@ -343,7 +375,7 @@ class Streamer:
         if len(p) >= 5 and p[0].upper() == "STATS":
             frames, jiffies, reads, empty = (int(v) for v in p[1:5])
             secs = max(jiffies, 1) / 60
-            nbytes = frames * (CTRL_SIZE + 2 * CELLS)
+            nbytes = frames * frame_size
             print("=" * 60, flush=True)
             print(f"C64: {frames} frames in {secs:.2f}s = {frames / secs:.1f} fps, "
                   f"{nbytes / secs / 1000:.1f} KB/s, {reads / max(frames, 1):.1f} reads/frame, "
@@ -371,9 +403,14 @@ async def main():
     v.add_argument("--loop", action="store_true", help="repeat the video file")
     v.add_argument("--vfps", type=float, default=30, help="video frame rate")
     v.add_argument("--realtime", type=int, default=1, help="1: drop frames to keep the video's speed")
+    ap.add_argument("--mode", choices=["text", "hires", "multi"], default="text",
+                    help="text (PETSCII), hires (320x200 bitmap) or multi (160x200 multicolor bitmap)")
+    v.add_argument("--dither", type=float, default=16, help="hires/multi: ordered dither strength (0 = off)")
     v.add_argument("--saturation", type=float, default=1.3)
     v.add_argument("--contrast", type=float, default=1.1)
-    v.add_argument("--space", choices=["yuv", "rgb"], default="yuv", help="color space for matching")
+    v.add_argument("--gamma", type=float, default=1.0, help="above 1 brightens dark scenes, e.g. 1.8")
+    v.add_argument("--space", choices=["yuv", "yuv2", "rgb"], default="yuv",
+                   help="color space for matching (yuv2: color counted double, keeps warm hues)")
     v.add_argument("--background", default="auto", help="background color 0-15, or auto (per frame)")
     v.add_argument("--colors", help="foreground colors to use, e.g. 1,11,12,15 (default all 16)")
     v.add_argument("--glyphs", choices=["all", "ascii", "blocks"], default="all",

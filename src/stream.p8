@@ -1,5 +1,6 @@
 ;
-; stream - show a screen stream from tools/streamd.py (text mode).
+; stream - show a screen stream from tools/streamd.py: text (PETSCII),
+; hires bitmap or multicolor bitmap, as the server's --mode chooses.
 ;
 ;   python3 tools/streamd.py --frames 600
 ;
@@ -20,11 +21,18 @@
 ;
 ; Colors are copied to $d800 when the screens flip.
 ;
+; Bitmap modes (frame: control, screen, [colors,] bitmap) use two VIC banks,
+; one per buffer, laid out alike, so a flip is one write to $dd00:
+;   bank 1  $43df control  $4400 screen  $47e8 colors  $6000 bitmap
+;   bank 3  $c3df control  $c400 screen  $c7e8 colors  $e000 bitmap
+;           (under the KERNAL ROM: the VIC reads that RAM, writes go there)
+; Control, screen and colors are one receive, the bitmap a second one.
+;
 ; With VSYNC the flip, the color copy and the SID writes wait for the beam
 ; to leave the text area.  RUN/STOP ends the stream.
 ;
 ; C64 only: it programs the VIC, CIA 2 and SID directly.  The program and
-; its variables must end below $8000 (make checks the build).
+; its variables must end below $43df (make checks the build).
 ;
 %zeropage basicsafe
 %import textio
@@ -34,11 +42,21 @@
 %import nettest_config
 
 main {
+    ; text mode: VIC bank 2
     const uword SCREEN_A = $8000
     const uword SCREEN_B = $8800
     const uword COLORBUF = $9000        ; split layout; the copy moves 1024 bytes
     const uword COLORRAM = $d800
     const uword CELLS    = 1000
+
+    ; bitmap modes: buffer A in VIC bank 1, B in bank 3
+    const uword BM_SCREEN_A = $4400
+    const uword BM_SCREEN_B = $c400
+    const uword BM_BITMAP_A = $6000
+    const uword BM_BITMAP_B = $e000
+    const ubyte BANK1 = %10             ; $dd00 bits: VIC bank 1 ($4000)
+    const ubyte BANK3 = %00             ; VIC bank 3 ($c000)
+    const uword BITMAP_SIZE = 8000
 
     const ubyte CTRL_SIZE = 33
     const uword FRAME_SIZE = CTRL_SIZE + 2 * CELLS
@@ -54,6 +72,8 @@ main {
     str msg = "?" * 80
     ubyte fd
     bool contiguous
+    ubyte mode                          ; 'T', 'H' or 'M' (ascii from the server)
+    uword frame_size
 
     ; statistics
     uword frames
@@ -65,6 +85,8 @@ main {
     ubyte saved_dd00
     ubyte saved_border
     ubyte saved_background
+    ubyte saved_d011
+    ubyte saved_d016
 
     sub start() {
         txt.lowercase()
@@ -81,17 +103,31 @@ main {
             void socket.close(fd)
             return
         }
-        void strings.copy(iso:"STREAM TEXT 1", msg)
+        void strings.copy(iso:"STREAM 2", msg)
         send_line()
         if socket.recv_line(fd, line, len(line) - 1) == socket.SOCKET_ERROR or not strings.startswith(line, iso:"OK") {
             fail("no ok from server")
             void socket.close(fd)
             return
         }
-        ; "OK TEXT 1 C" or "OK TEXT 1 S"
-        contiguous = strings.length(line) > 10 and line[10] == $43
-
-        uword jiffies = run()
+        ; "OK <TEXT|HIRES|MULTI> 2 <C|S>"
+        mode = line[3]
+        contiguous = line[strings.length(line) - 1] == $43
+        uword jiffies
+        when mode {
+            $48 -> {
+                frame_size = CTRL_SIZE + CELLS + BITMAP_SIZE
+                jiffies = run_bitmap(false)
+            }
+            $4d -> {
+                frame_size = CTRL_SIZE + 2 * CELLS + BITMAP_SIZE
+                jiffies = run_bitmap(true)
+            }
+            else -> {
+                frame_size = FRAME_SIZE
+                jiffies = run()
+            }
+        }
         bool ended = (ctrl[4] & FLAG_END) != 0
         ubyte err = socket.errno            ; why it stopped, before more calls
 
@@ -130,7 +166,7 @@ main {
             txt.chrout('.')
             txt.print_uw(fps10 % 10)
             txt.print(" frames/s, ")
-            txt.print(conv.str_l((frames as long) * (CTRL_SIZE + 2 * CELLS) * 60 / jiffies))
+            txt.print(conv.str_l((frames as long) * frame_size * 60 / jiffies))
             txt.print(" bytes/s\n")
         }
         txt.print_uw(reads)
@@ -213,6 +249,72 @@ main {
             return true
         socket.errno = socket.EIO
         return false
+    }
+
+    ; Bitmap modes: receive and show frames until END, an error or RUN/STOP.
+    ; Returns the jiffies it took.
+    sub run_bitmap(bool multi) -> uword {
+        save_display()
+        saved_d011 = c64.SCROLY
+        saved_d016 = c64.SCROLX
+        sys.memset(BM_SCREEN_A, CELLS, 0)
+        sys.memset(BM_SCREEN_B, CELLS, 0)
+        sys.memset(BM_BITMAP_A, BITMAP_SIZE, 0)
+        sys.memset(BM_BITMAP_B, BITMAP_SIZE, 0)
+        c64.EXTCOL = 0
+        c64.BGCOL0 = 0
+        wait_vblank()
+        c64.CIA2PRA = (c64.CIA2PRA & $fc) | BANK1
+        c64.VMCSB = $18                     ; screen at +$0400, bitmap at +$2000
+        c64.SCROLY |= $20                   ; bitmap mode
+        if multi
+            c64.SCROLX |= $10               ; multicolor
+        uword first = CTRL_SIZE + CELLS     ; control and screen in one receive
+        if multi
+            first += CELLS                  ; and the colors
+        bool back_b = true
+        uword t0 = cbm.RDTIM16()
+        repeat {
+            uword screen = BM_SCREEN_A
+            uword bitmap = BM_BITMAP_A
+            ubyte bank = BANK1
+            if back_b {
+                screen = BM_SCREEN_B
+                bitmap = BM_BITMAP_B
+                bank = BANK3
+            }
+            if not recv_exact(screen - CTRL_SIZE, first)
+                break
+            sys.memcopy(screen - CTRL_SIZE, ctrl, CTRL_SIZE)
+            if not magic_ok()
+                break
+            ubyte flags = ctrl[4]
+            if flags & FLAG_END != 0 {
+                apply_control(flags)
+                break
+            }
+            if not recv_exact(bitmap, BITMAP_SIZE)
+                break
+            if flags & FLAG_WARMUP != 0 {
+                t0 = cbm.RDTIM16()
+                reads = 0
+                empty = 0
+            }
+            if flags & FLAG_VSYNC != 0
+                wait_vblank()
+            c64.CIA2PRA = (c64.CIA2PRA & $fc) | bank
+            if multi
+                copy_colors(screen + CELLS)
+            apply_control(flags)
+            back_b = not back_b
+            if flags & FLAG_WARMUP == 0
+                frames++
+        }
+        uword jiffies = cbm.RDTIM16() - t0
+        c64.SCROLY = saved_d011
+        c64.SCROLX = saved_d016
+        restore_display()
+        return jiffies
     }
 
     ; receive exactly size bytes to dest; false on EOF, error or RUN/STOP

@@ -123,11 +123,11 @@ run-stream: build/streamc64.prg
 # a target whose recipe fails is deleted (used by the stream size check below)
 .DELETE_ON_ERROR:
 
-# the stream client uses 8000-8bff (hex) for its screens: the program must end below
+# the stream client uses 43df-7fff (hex) for its bitmap buffers: the program must end below
 build/streamc64.prg: src/stream.p8 $(SRCSC64) | build
 	$(PCC) $(PCCARGSC64) -o $@ $<
 	@end=$$(grep ' \.prog8_program_end$$' build/streamc64.vice-mon-list | cut -d' ' -f2); \
-		if [ $$((0x$$end)) -gt $$((0x8000)) ]; then echo "stream: program ends at $$end, over 8000"; exit 1; fi
+		if [ $$((0x$$end)) -gt $$((0x43df)) ]; then echo "stream: program ends at $$end, over 43df"; exit 1; fi
 
 # run the ntp client on the C64 Ultimate and show its screen
 # (C64U_HOST=address uses the REST API instead of the c64u tool)

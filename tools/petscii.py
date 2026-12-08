@@ -50,6 +50,9 @@ SPACES = {
                      (-0.147, -0.289, 0.436),
                      (0.615, -0.515, -0.100)], dtype=np.float32),
 }
+# YUV with the color difference counted double: keeps hues (a dark green
+# stays green, mixed with black by dithering) where plain YUV goes grey
+SPACES["yuv2"] = SPACES["yuv"] * np.array([[1.0], [2.0], [2.0]], dtype=np.float32)
 
 # glyph sets by screen code (uppercase / graphics character set)
 GLYPH_SETS = {
@@ -162,6 +165,114 @@ class Converter:
         cells = bits * fg + (1 - bits) * bg
         img = cells.reshape(ROWS, COLS, 8, 8, 3).transpose(0, 2, 1, 3, 4).reshape(HEIGHT, WIDTH, 3)
         return img.astype(np.uint8)
+
+
+BAYER4 = (np.array([[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]],
+                   dtype=np.float32) + 0.5) / 16 - 0.5
+
+
+def dither(img, strength, wide=False):
+    """Ordered (4x4 Bayer) dither: shifts pixels by up to +-strength/2 in a
+    fixed pattern, so the nearest-color choices mix where colors blend."""
+    if not strength:
+        return img
+    h, w = img.shape[:2]
+    pattern = BAYER4
+    tile = np.tile(pattern, (h // 4 + 1, w // 4 + 1))[:h, :w]
+    return img + (tile * strength)[:, :, None]
+
+
+class HiresConverter:
+    """320x200 hires bitmap: every 8x8 cell two colors (screen RAM high and
+    low nibble), each pixel the nearer one.  Of all 120 color pairs the one
+    with the least error is used."""
+
+    def __init__(self, space="yuv", dither=0.0):
+        self.M = SPACES[space].T
+        self.pal = PALETTE @ self.M
+        pairs = [(f, b) for f in range(16) for b in range(f + 1, 16)]
+        self.fi = np.array([p[0] for p in pairs])
+        self.bi = np.array([p[1] for p in pairs])
+        self.dither = dither
+        self.background = 0
+
+    def convert(self, rgb):
+        """rgb: 200 x 320 x 3 -> (screen 1000 bytes, bitmap 8000 bytes)."""
+        img = dither(rgb.astype(np.float32), self.dither) @ self.M
+        P = img.reshape(ROWS, 8, COLS, 8, 3).transpose(0, 2, 1, 3, 4).reshape(ROWS * COLS, 64, 3)
+        D = ((P[:, :, None, :] - self.pal[None, None, :, :]) ** 2).sum(axis=3)     # cells x 64 x 16
+        err = np.minimum(D[:, :, self.fi], D[:, :, self.bi]).sum(axis=1)            # cells x 120
+        best = err.argmin(axis=1)
+        f = self.fi[best]
+        b = self.bi[best]
+        cells = np.arange(ROWS * COLS)
+        bits = D[cells, :, f] < D[cells, :, b]                                       # cells x 64
+        bitmap = np.packbits(bits.reshape(ROWS * COLS, 8, 8), axis=2)                # MSB = left
+        screen = ((f << 4) | b).astype(np.uint8)
+        return screen.tobytes(), bitmap.tobytes()
+
+    def render(self, screen, bitmap):
+        sc = np.frombuffer(screen, dtype=np.uint8)
+        bits = np.unpackbits(np.frombuffer(bitmap, dtype=np.uint8)).reshape(ROWS * COLS, 64, 1)
+        fg = PALETTE[sc >> 4][:, None, :]
+        bg = PALETTE[sc & 15][:, None, :]
+        cells = bits * fg + (1 - bits) * bg
+        return cells.reshape(ROWS, COLS, 8, 8, 3).transpose(0, 2, 1, 3, 4).reshape(HEIGHT, WIDTH, 3).astype(np.uint8)
+
+
+class MultiConverter:
+    """160x200 multicolor bitmap: every 4x8 cell the background ($d021, one
+    for the screen) and three colors of its own (screen RAM high and low
+    nibble, color RAM), chosen greedily: each next color is the one that
+    lowers the cell's error most.  Each pixel then takes the nearest of the
+    four.  background None picks the most common color per frame (it changes
+    only when another is clearly more common)."""
+
+    def __init__(self, space="yuv", dither=0.0, background=None):
+        self.M = SPACES[space].T
+        self.pal = PALETTE @ self.M
+        self.dither = dither
+        self.auto = background is None
+        self.background = 0 if self.auto else background
+
+    def convert(self, rgb):
+        """rgb: 200 x 160 x 3 -> (screen 1000, colors 1000, bitmap 8000 bytes)."""
+        img = dither(rgb.astype(np.float32), self.dither) @ self.M
+        P = img.reshape(ROWS, 8, COLS, 4, 3).transpose(0, 2, 1, 3, 4).reshape(ROWS * COLS, 32, 3)
+        D = ((P[:, :, None, :] - self.pal[None, None, :, :]) ** 2).sum(axis=3)     # cells x 32 x 16
+        if self.auto:
+            counts = np.bincount(D.argmin(axis=2).ravel(), minlength=16)
+            top = int(counts.argmax())
+            if counts[top] > counts[self.background] * 1.2:
+                self.background = top
+        n = ROWS * COLS
+        cells = np.arange(n)
+        current = D[:, :, self.background]                                           # cells x 32
+        chosen = []
+        for _ in range(3):
+            cand = np.minimum(current[:, :, None], D).sum(axis=1)                    # cells x 16
+            c = cand.argmin(axis=1)
+            chosen.append(c)
+            current = np.minimum(current, D[cells, :, c])
+        c1, c2, c3 = chosen
+        options = np.stack([np.full(n, self.background), c1, c2, c3], axis=1)        # cells x 4
+        Dopt = np.take_along_axis(D, options[:, None, :].repeat(32, axis=1), axis=2)  # cells x 32 x 4
+        v = Dopt.argmin(axis=2).astype(np.uint8).reshape(n, 8, 4)                    # 2 bit pixels
+        bitmap = (v[:, :, 0] << 6) | (v[:, :, 1] << 4) | (v[:, :, 2] << 2) | v[:, :, 3]
+        screen = ((c1 << 4) | c2).astype(np.uint8)
+        color = c3.astype(np.uint8)
+        return screen.tobytes(), color.tobytes(), bitmap.astype(np.uint8).tobytes()
+
+    def render(self, screen, color, bitmap):
+        sc = np.frombuffer(screen, dtype=np.uint8)
+        co = np.frombuffer(color, dtype=np.uint8) & 15
+        b = np.frombuffer(bitmap, dtype=np.uint8).reshape(ROWS * COLS, 8)
+        v = np.stack([(b >> 6) & 3, (b >> 4) & 3, (b >> 2) & 3, b & 3], axis=2).reshape(ROWS * COLS, 32)
+        options = np.stack([np.full(len(sc), self.background), sc >> 4, sc & 15, co], axis=1)
+        idx = np.take_along_axis(options, v.astype(np.int64), axis=1)                # cells x 32
+        cells = PALETTE[idx]                                                         # cells x 32 x 3
+        img = cells.reshape(ROWS, COLS, 8, 4, 3).transpose(0, 2, 1, 3, 4).reshape(HEIGHT, WIDTH // 2, 3)
+        return np.repeat(img, 2, axis=1).astype(np.uint8)
 
 
 def fit_image(path, saturation=1.0, contrast=1.0):

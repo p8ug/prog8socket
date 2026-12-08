@@ -414,3 +414,44 @@ REST (at full frame rate it can catch a buffer mid-receive).
 
 On hardware: 30 fps video plays without drops at 20 MHz; at 1 MHz the C64
 shows 12 fps of real-time video (the rest dropped).
+
+## Bitmap streaming (2026-12-07)
+
+Protocol v2 (`STREAM 2`, reply `OK <TEXT|HIRES|MULTI> 2 <C|S>`) adds
+`streamd.py --mode hires|multi`.  A frame is the 33-byte control block,
+the screen (1000), for multicolor the colors (1000), then the 8000-byte
+bitmap.  The two buffers sit in VIC banks 1 and 3 (screen $4400/$c400,
+bitmap $6000/$e000, control just below the screen), so a page flip is one
+write to $dd00 in vblank.  The program must end below $43df (make checks).
+
+Verified on the C64U: a still image streamed in hires matched the local
+conversion pixel for pixel (multicolor: 188 of 64000 pixels differ, from
+a frame flipping mid-snapshot).  c64snap.py reads bitmap modes too, but the
+REST API reads $e000+ as the KERNAL ROM, so it waits for the bank 1 buffer.
+
+Big Buck Bunny trailer (480x270, 25 fps) looped, `--realtime 0` (every
+frame sent, so the C64 sets the pace), vsync on:
+
+| CPU    | hires fps | KB/s | multi fps | KB/s |
+|--------|-----------|------|-----------|------|
+| 1 MHz  | 3.5       | 32   | 3.0       | 30   |
+| 8 MHz  | 14.9      | 134  | 12.4      | 124  |
+| 20 MHz | 19.9      | 180  | 19.3      | 194  |
+| 48 MHz | 27.8      | 251  | 23.0      | 231  |
+| 64 MHz | 27.4      | 247  | 23.6      | 237  |
+
+Above 48 MHz it is network-bound (~250 KB/s, close to the 294 KB/s raw
+discard limit), so hires reaches the trailer's 25 fps and multicolor
+does not quite.  Conversion on the Mac takes ~30 ms (hires) and ~14 ms
+(multi) per frame.  Realtime playback at 64 MHz: the trailer at 21.6 fps
+multicolor, the earth video (example_video_480.mp4, 30 fps) at 17 fps with
+`--gamma 1.8 --saturation 1.5`.
+
+Dark video needs `--gamma` (new, default 1.0): the C64 palette has few
+dark colors, so dim scenes otherwise come out mostly black.  `--dither`
+(ordered 4x4 Bayer) defaults to 16.
+
+Daylight clip (sample_bison.mp4, 4K 29.97 fps, decoded ~14x realtime on
+the Mac), realtime at 64 MHz: multicolor 23.9 fps, hires 27.8 fps.  Straw
+grass matches light grey in plain YUV; `--space yuv2 --saturation 1.8`
+(chroma counted double, new) keeps it yellow/brown and the bison brown.
