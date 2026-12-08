@@ -8,6 +8,10 @@
 # Exit code 0 when all frames arrived, 1 when not, 2 when the session did
 # not finish in time.
 #
+# The video can come from stdin (streamd's --video -):
+#
+#   yt-dlp -o - VIDEO_ID | tools/c64u_stream.sh build/streamc64.prg --video - --audio video
+#
 # Environment: PORT (default 6465), TIMEOUT (seconds, default 300),
 # LOG (default build/stream.log), C64U_HOST (use the Ultimate's REST API
 # with curl instead of the c64u tool), C64U_DEVICE.
@@ -19,7 +23,8 @@ TIMEOUT=${TIMEOUT:-300}
 PORT=${PORT:-6465}
 HERE=$(dirname "$0")
 
-python3 "$HERE/streamd.py" --port "$PORT" --once --timeout "$TIMEOUT" "$@" > "$LOG" 2>&1 &
+# <&0: a background job's stdin is /dev/null otherwise, and --video - reads it
+python3 "$HERE/streamd.py" --port "$PORT" --once --timeout "$TIMEOUT" "$@" <&0 > "$LOG" 2>&1 &
 SRV=$!
 trap 'kill $SRV 2>/dev/null' INT TERM
 

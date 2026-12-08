@@ -86,6 +86,12 @@ Examples:
   python3 tools/streamd.py --video movie.mp4 --loop --vfps 30
   python3 tools/streamd.py --mode multi --video movie.mp4 --vfps 15
   python3 tools/streamd.py --mode hires --video movie.mp4 --audio video
+  yt-dlp -o - VIDEO_ID | python3 tools/streamd.py --once --video - --audio video
+
+--video - reads the video from stdin, e.g. what yt-dlp -o - writes: one
+ffmpeg makes the frames and (with --audio video) the samples.  The clock
+starts with the first frame, so the seconds yt-dlp takes to start are not
+dropped.  Stdin can be played once: use it with --once.
 """
 
 import argparse
@@ -93,9 +99,11 @@ import asyncio
 import datetime
 import math
 import os
+import queue
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 FLAG_END = 1
@@ -180,10 +188,92 @@ class PlasmaSource:
         return ""
 
 
+class StdinMedia:
+    """--video -: one ffmpeg reads the media from stdin (e.g. yt-dlp -o -) and
+    writes both the frames and the audio samples, each drained by a thread.
+
+    Stdin can be read only once, so the video and the audio cannot each have
+    an ffmpeg of their own as with a file.  The frames wait in a queue of
+    `buffered` frames: when it is full ffmpeg waits, which also holds back the
+    audio; it must be long enough for the audio to run --audio-lead ahead."""
+
+    def __init__(self, vf, frame_bytes, buffered, rate=0, af=None):
+        self.frame_bytes = frame_bytes
+        self.frames = queue.Queue(maxsize=buffered)
+        self.audio = bytearray()
+        self.lock = threading.Lock()
+        self.audio_ended = not rate
+        cmd = ["ffmpeg", "-loglevel", "error", "-i", "pipe:0",
+               "-map", "0:v:0", "-vf", vf, "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
+        fds = ()
+        if rate:
+            r, w = os.pipe()
+            cmd += ["-map", "0:a:0", "-ac", "1", "-ar", str(rate), "-af", af, "-f", "u8", f"pipe:{w}"]
+            fds = (w,)
+        self.proc = subprocess.Popen(cmd, stdin=sys.stdin, stdout=subprocess.PIPE, pass_fds=fds)
+        threading.Thread(target=self.read_frames, daemon=True).start()
+        if rate:
+            os.close(w)
+            self.audio_pipe = os.fdopen(r, "rb", buffering=0)
+            threading.Thread(target=self.read_audio, daemon=True).start()
+
+    def read_frames(self):
+        while True:
+            data = self.proc.stdout.read(self.frame_bytes)
+            if len(data) != self.frame_bytes:
+                self.frames.put(None)
+                return
+            self.frames.put(data)
+
+    def read_audio(self):
+        while True:
+            data = self.audio_pipe.read(16384)
+            with self.lock:
+                if not data:
+                    self.audio_ended = True
+                    return
+                self.audio += data
+
+    def frame(self):
+        """The next frame, waiting for it; None at the end."""
+        data = self.frames.get()
+        if data is None:
+            self.frames.put(None)
+        return data
+
+    def samples(self, n):
+        """Up to n samples, as many as there are now; and whether no more will come."""
+        with self.lock:
+            data = bytes(self.audio[:n])
+            del self.audio[:n]
+            return data, self.audio_ended and not self.audio
+
+    def close(self):
+        self.proc.kill()
+        self.proc.wait()
+
+
+def video_filter(args):
+    """ffmpeg's filter for the frames, and the bytes of one frame (rgb24)."""
+    width = 160 if args.mode == "multi" else 320
+    vf = (f"fps={args.vfps},scale=320:200:force_original_aspect_ratio=decrease:flags=area,"
+          f"pad=320:200:(ow-iw)/2:(oh-ih)/2,eq=saturation={args.saturation}:contrast={args.contrast}"
+          f":gamma={args.gamma}")
+    if width != 320:
+        vf += f",scale={width}:200:flags=area"     # multicolor pixels are two wide
+    return vf, width * 200 * 3
+
+
+def audio_filter(args, rate):
+    # even out the loudness (4 bits leave no room for quiet passages),
+    # cut what a 4 bit DAC at 8 kHz only turns into noise
+    return f"highpass=f=80,lowpass=f={min(rate * 0.45, 4000):.0f},{args.audio_filter}"
+
+
 class VideoSource:
     """Frames from ffmpeg, converted to screen codes and colors."""
 
-    def __init__(self, args):
+    def __init__(self, args, media=None):
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import numpy
         import petscii
@@ -201,29 +291,29 @@ class VideoSource:
             self.conv = petscii.Converter(args.chargen, background, colors=colors,
                                           glyphs=petscii.GLYPH_SETS[args.glyphs],
                                           lowercase=args.charset == "lower", space=args.space)
-        vf = (f"fps={args.vfps},scale=320:200:force_original_aspect_ratio=decrease:flags=area,"
-              f"pad=320:200:(ow-iw)/2:(oh-ih)/2,eq=saturation={args.saturation}:contrast={args.contrast}"
-              f":gamma={args.gamma}")
-        if self.width != 320:
-            vf += f",scale={self.width}:200:flags=area"     # multicolor pixels are two wide
-        cmd = ["ffmpeg", "-loglevel", "error", "-nostdin"]
-        if args.lavfi:
-            cmd += ["-f", "lavfi", "-i", args.lavfi]
-        else:
-            if args.loop:
-                cmd += ["-stream_loop", "-1"]
-            cmd += ["-i", args.video]
-        cmd += ["-vf", vf, "-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+        vf, self.frame_bytes = video_filter(args)
+        self.media = media
+        self.proc = None
+        if media is None:
+            cmd = ["ffmpeg", "-loglevel", "error", "-nostdin"]
+            if args.lavfi:
+                cmd += ["-f", "lavfi", "-i", args.lavfi]
+            else:
+                if args.loop:
+                    cmd += ["-stream_loop", "-1"]
+                cmd += ["-i", args.video]
+            cmd += ["-vf", vf, "-an", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"]
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
         self.fps = args.vfps
         self.realtime = args.realtime
-        self.frame_bytes = self.width * 200 * 3
         self.index = 0          # next video frame to read
         self.start = None
         self.dropped = 0
         self.convert_time = 0.0
 
     def read_raw(self):
+        if self.media:
+            return self.media.frame()
         data = self.proc.stdout.read(self.frame_bytes)
         return data if len(data) == self.frame_bytes else None
 
@@ -235,9 +325,16 @@ class VideoSource:
         return out
 
     async def next(self, t):
-        now = time.monotonic()
         if self.start is None:
-            self.start = now
+            # the clock starts with the first frame: from a pipe it can take
+            # seconds to come
+            raw = await asyncio.to_thread(self.read_raw)
+            if raw is None:
+                return None
+            self.start = time.monotonic()
+            self.index = 1
+            return await asyncio.to_thread(self.convert, raw)
+        now = time.monotonic()
         if self.realtime:
             # behind: skip the frames whose time has passed
             due = int((now - self.start) * self.fps)
@@ -261,8 +358,11 @@ class VideoSource:
         return self.conv.background
 
     def close(self):
-        self.proc.kill()
-        self.proc.wait()
+        if self.media:
+            self.media.close()
+        else:
+            self.proc.kill()
+            self.proc.wait()
 
     def summary(self):
         shown = self.index - self.dropped
@@ -273,23 +373,25 @@ class VideoSource:
 class AudioSource:
     """Audio from ffmpeg as $d418 values (4 bit), at the C64's sample rate."""
 
-    def __init__(self, args, rate):
+    def __init__(self, args, rate, media=None):
         self.rate = rate
+        self.media = media          # --video - with --audio video: from StdinMedia
+        self.proc = None
         spec = args.video if args.audio == "video" else args.audio
         if not spec:
             raise SystemExit("--audio video needs --video")
-        cmd = ["ffmpeg", "-loglevel", "error", "-nostdin"]
-        if spec.startswith("lavfi:"):
-            cmd += ["-f", "lavfi", "-i", spec[6:]]
-        else:
-            if args.loop:
-                cmd += ["-stream_loop", "-1"]
-            cmd += ["-i", spec]
-        # even out the loudness (4 bits leave no room for quiet passages),
-        # cut what a 4 bit DAC at 8 kHz only turns into noise
-        af = f"highpass=f=80,lowpass=f={min(rate * 0.45, 4000):.0f},{args.audio_filter}"
-        cmd += ["-vn", "-ac", "1", "-ar", str(rate), "-af", af, "-f", "u8", "-"]
-        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+        if spec == "-" and media is None:
+            raise SystemExit("--audio - : use --video - --audio video")
+        if media is None:
+            cmd = ["ffmpeg", "-loglevel", "error", "-nostdin"]
+            if spec.startswith("lavfi:"):
+                cmd += ["-f", "lavfi", "-i", spec[6:]]
+            else:
+                if args.loop:
+                    cmd += ["-stream_loop", "-1"]
+                cmd += ["-i", spec]
+            cmd += ["-vn", "-ac", "1", "-ar", str(rate), "-af", audio_filter(args, rate), "-f", "u8", "-"]
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
         self.lead = int(rate * args.audio_lead / 1000)
         self.sent = 0
         self.start = None
@@ -306,7 +408,11 @@ class AudioSource:
         # to keep its buffer at (11 KB, two samples a byte)
         n = max(0, min(due - self.sent, 22000)) & ~1
         data = b""
-        if n and not self.ended:
+        if n and not self.ended and self.media:
+            # what has come so far (from a pipe, never wait for more)
+            data, self.ended = self.media.samples(n)
+            data = data[:len(data) & ~1]
+        elif n and not self.ended:
             data = self.proc.stdout.read(n)
             if len(data) < n:
                 self.ended = True
@@ -317,8 +423,9 @@ class AudioSource:
         return len(packed).to_bytes(2, "little") + packed
 
     def close(self):
-        self.proc.kill()
-        self.proc.wait()
+        if self.proc:
+            self.proc.kill()
+            self.proc.wait()
 
 
 def sid_regs(t: int) -> bytes:
@@ -348,6 +455,7 @@ class Streamer:
         self.args = args
         self.done = asyncio.Event()
         self.ok = False
+        self.used_stdin = False
 
     def log(self, msg):
         print(f"{ts()} {msg}", flush=True)
@@ -381,7 +489,18 @@ class Streamer:
         rate = int(words[2]) if version == 3 and len(words) >= 3 and words[2].isdigit() else 0
         if a.audio and not rate:
             self.log("the C64 plays no audio (it did not send STREAM 3 <rate>): audio off")
-        audio = AudioSource(a, rate) if a.audio and rate else None
+        media = None
+        if a.video == "-":
+            # one ffmpeg for frames and samples (stdin can be read once only)
+            if self.used_stdin:
+                writer.write(b"ERR the video from stdin was played already\n")
+                return
+            self.used_stdin = True
+            want_audio = a.audio == "video" and rate
+            media = StdinMedia(*video_filter(a), buffered=int(a.vfps * (a.audio_lead / 1000 + 2)),
+                               rate=rate if want_audio else 0,
+                               af=audio_filter(a, rate) if want_audio else None)
+        audio = AudioSource(a, rate, media if a.video == "-" else None) if a.audio and rate else None
         layout = "S" if a.layout == "split" and mode == "text" else "C"
         writer.write(f"OK {mode.upper()} {version} {layout}{'A' if audio else ''}\n".encode())
         # parts after the control block, and what the C64 takes in its first receive
@@ -421,7 +540,7 @@ class Streamer:
             else:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
             writer.transport.set_write_buffer_limits(high=4096)
-        source = VideoSource(a) if video else PlasmaSource(a)
+        source = VideoSource(a, media) if video else PlasmaSource(a)
         silent = bytes(25)
         t0 = time.monotonic()
         t = 0
@@ -520,7 +639,7 @@ async def main():
     ap.add_argument("--layout", choices=["contiguous", "split"], default="contiguous",
                     help="C64 receive strategy: one 2033 byte receive per frame, or three parts")
     v = ap.add_argument_group("video source (needs ffmpeg and numpy)")
-    v.add_argument("--video", help="video or image file for ffmpeg")
+    v.add_argument("--video", help="video or image file for ffmpeg; - reads it from stdin")
     v.add_argument("--lavfi", help="ffmpeg test source instead, e.g. mandelbrot")
     v.add_argument("--loop", action="store_true", help="repeat the video file")
     v.add_argument("--vfps", type=float, default=30, help="video frame rate")

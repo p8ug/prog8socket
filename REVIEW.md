@@ -494,6 +494,22 @@ The C64U's own audio stream needs wired Ethernet (it is on WiFi), so the
 sound was checked by reading the ring back (a test tone's samples match
 the server's bytes), not by ear.
 
+## Video from stdin (2026-12-08)
+
+`streamd.py --video -` reads the media from stdin (`yt-dlp -o - ID |`):
+one ffmpeg writes the frames to its stdout and the samples to a second
+pipe (`pipe:N`, pass_fds), each drained by a thread; the frames wait in a
+queue of (audio lead + 2 s) of frames, so ffmpeg can run far enough ahead
+for the audio lead.  The video clock now starts at the first frame (a
+pipe takes seconds to deliver it), for files too.  `c64u_stream.sh` passes
+its stdin on (`<&0`; a background job gets /dev/null otherwise).
+
+A YouTube video (format 18: 640x360 H.264 29.97 fps, AAC; yt-dlp
+downloads it at ~3.4 times its bitrate), 64 MHz, hires, realtime, with
+sound: 3000 frames in 153 s = 19.6 fps (1649 of 4769 video frames dropped
+to keep its speed), 177 KB/s, audio 0 underruns and 81 samples dropped,
+one WiFi stall of 1.5 s covered by the audio lead.
+
 ## Connection soak (2026-12-07)
 
 `make run-soak SOAK_MINUTES=30` (src/soak.p8, 64 MHz, WiFi): 45739 cycles

@@ -12,6 +12,36 @@ It also has what was found while testing p8p8's overlays on a C64 Ultimate
 (`docs/overlays.md`), since the overlays are already a user of the REU and
 the shared library has to live with them.
 
+## Since: p8p8's `xmem` (2026-12-08)
+
+p8p8's library now has `reu`, `xmem` (regions by name, a catalog in the
+REU, kept regions from the REU's end down) and `xstream`; see `reu.md`
+and `xmem.md` in p8p8's `lib/docs`.  They answer requirements 1, 2 (the
+stream; not the ring yet), 4, 5 (not overlays found from an earlier run)
+and 7.  The overlays now come after a catalog of $1000 bytes: overlay n
+at `n * $1000` from the start of the area (address 0, or $080000 on an
+REU of 2 MB or more), not `(n - 1) * $1000` as below.
+
+`demo/xmemtest.p8` (and `xmemtestovl.p8`, its download and check code and
+`xstream` in an overlay) tried them on a C64 Ultimate with a 16 MB REU,
+all tests passing at 1 MHz and at 64 MHz:
+
+| | 1 MHz | 64 MHz |
+|---|---|---|
+| 256 KB download into main memory | 32 KB/s | 270 KB/s |
+| the same, each `recv()` appended to an `xstream` | 30 KB/s | 270 KB/s |
+| the stream read back and checked byte by byte (Prog8 loop) | 13 KB/s | 700 KB/s |
+
+- The area started at bank 8 ($080000); the stream at $081000 without
+  overlays and at $082000 with one, behind it.
+- A kept region's counter went up by one on each run of either program
+  (each upload resets the C64), so kept regions survive the reset and are
+  shared between programs.
+- Reads at a position, and across 64 KB banks of the REU, are right.
+- `xmem.overlays_size()` counts the catalog as well as the overlays.
+- Long `%` is not supported on the 6502 (`position % 251`), as with
+  `prog8c`.
+
 ## What the socket library would keep in the REU
 
 | Use | Size | How it is used | Step |

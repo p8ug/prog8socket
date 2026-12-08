@@ -49,7 +49,7 @@ SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2
 PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
-PROGSC64  = build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg
+PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
@@ -57,7 +57,7 @@ LIBSRCS	+= src/socket_features.p8
 SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/socket_uci_hw.p8 src/c64/socket_platform.p8 demo/c64/nk_platform.p8 demo/c64/clock_platform.p8 $(CONFIG)
 SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/socket_calypso_hw.p8 src/cx16/socket_platform.p8 demo/cx16/nk_platform.p8 demo/cx16/clock_platform.p8 $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-nettestovl run-nettestovl2 run-ovltest run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -92,7 +92,7 @@ check: $(CONFIG)
 		}; \
 	done
 	@# p8p8 only (%overlay): prog8c has no overlays
-	@for p in ovltest nettestovl nettestovl2; do \
+	@for p in ovltest nettestovl nettestovl2 xmemtest xmemtestovl; do \
 		echo "check $$p (c64, p8c only)"; \
 		$(PCC) -check -srcdirs build/gen:demo:demo/c64:src:src/c64 -target c64 demo/$$p.p8 || exit 1; \
 	done
@@ -112,6 +112,12 @@ run-nettestovl: build/nettestovlc64.prg
 	PORT=$(PORT) LOG=build/nettestovl.log tools/c64u_nettest.sh build/nettestovlc64.prg
 run-nettestovl2: build/nettestovl2c64.prg
 	PORT=$(PORT) LOG=build/nettestovl2.log tools/c64u_nettest.sh build/nettestovl2c64.prg
+
+# p8p8's xmem / xstream (the REU by name) with sockets (see demo/xmemtest.p8)
+run-xmemtest: build/xmemtestc64.prg
+	PORT=$(PORT) LOG=build/xmemtest.log tools/c64u_nettest.sh build/xmemtestc64.prg
+run-xmemtestovl: build/xmemtestovlc64.prg
+	PORT=$(PORT) LOG=build/xmemtestovl.log tools/c64u_nettest.sh build/xmemtestovlc64.prg
 
 # connection soak test on the C64 Ultimate (see demo/soak.p8)
 SOAK_MINUTES ?= 30
