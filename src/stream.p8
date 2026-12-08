@@ -28,8 +28,26 @@
 ;           (under the KERNAL ROM: the VIC reads that RAM, writes go there)
 ; Control, screen and colors are one receive, the bitmap a second one.
 ;
+; Protocol 3 has flow control: after each frame the C64 sends one byte
+; (".") back, and the server keeps at most a few frames unanswered.  So the
+; Ultimate's large TCP buffer stays nearly empty, and the server's clock
+; tells how far the C64 is (for dropping late video frames and timing the
+; audio).
+;
 ; With VSYNC the flip, the color copy and the SID writes wait for the beam
 ; to leave the text area.  RUN/STOP ends the stream.
+;
+; Audio (protocol 3, when the server has some): every frame starts with a
+; count and that many bytes of 4 bit samples for $d418, two per byte (high
+; nibble first), received into a ring buffer at $9400-$bfff (11 KB: 2.8 s at
+; 8 kHz; no display mode uses it, and the BASIC ROM is switched out while
+; streaming so the RAM under it can be read).  The first chunk is the server's lead (audio sent
+; ahead of the video); the buffer is kept at most a quarter over it, so a
+; backlog (after underruns) is dropped instead of putting the sound late.  A CIA 2 timer NMI
+; plays one sample per tick (the CIA counts the 1 MHz bus clock, also in
+; turbo), starting with the first samples: ~8 kHz on a fast CPU (turbo),
+; ~4 kHz at 1 MHz, where a tick costs about 60 of the 256 cycles.  An empty buffer holds the
+; last sample (an underrun); samples for a full buffer are dropped.
 ;
 ; C64 only: it programs the VIC, CIA 2 and SID directly.  The program and
 ; its variables must end below $43df (make checks the build).
@@ -67,6 +85,28 @@ main {
     const ubyte FLAG_LOWERCASE    = 16
     const ubyte FLAG_WARMUP       = 32
 
+    ; audio
+    const uword RING     = $9400
+    const uword RING_END = $c000
+    const uword RING_SIZE = RING_END - RING
+    const uword NMI_VECTOR = $0318      ; the KERNAL's NMI entry jumps through it
+    uword @requirezp @shared audio_rd   ; the NMI's read pointer
+    ubyte @shared nibble                ; 0: play the high nibble next, 1: the low
+    uword @shared audio_wr = RING       ; where received samples go
+    uword @shared underruns
+    uword overruns
+    uword audio_rate
+    uword audio_latch                   ; CIA 2 timer A latch: clock / rate - 1
+    bool audio                          ; the server sends audio
+    bool audio_running
+    uword saved_nmi
+    uword alen
+    uword fill_max                      ; first chunk (the lead) and a quarter
+    uword start_jiffies
+    ubyte saved_01
+    ubyte[128] discard
+    ubyte credit = $2e                  ; "." : one frame received
+
     ubyte[CTRL_SIZE] ctrl
     str line = "?" * 80
     str msg = "?" * 80
@@ -89,6 +129,12 @@ main {
     ubyte saved_d016
 
     sub start() {
+        start_jiffies = cbm.RDTIM16()
+        ; BASIC ROM out (the audio ring buffer reaches into $a000-$bfff),
+        ; the KERNAL stays
+        saved_01 = @($01)
+        @($01) = (saved_01 & $f8) | %110
+        defer @($01) = saved_01
         txt.lowercase()
         txt.print("stream: connecting to ")
         txt.print(cfg.server)
@@ -103,16 +149,42 @@ main {
             void socket.close(fd)
             return
         }
-        void strings.copy(iso:"STREAM 2", msg)
+        ; from the bus clock (NTSC 1022727 Hz, PAL 985248 Hz): ~8 kHz, or
+        ; ~4 kHz when the CPU runs at the bus clock (no turbo)
+        bool pal = @($02a6) != 0            ; KERNAL: 1 = PAL
+        txt.print("cpu speed...\n")
+        if fast_cpu() {
+            audio_latch = 127
+            audio_rate = 7990
+            if pal {
+                audio_latch = 122
+                audio_rate = 8010
+            }
+        } else {
+            audio_latch = 255
+            audio_rate = 3995
+            if pal {
+                audio_latch = 245
+                audio_rate = 4005
+            }
+        }
+        audio_rd = RING
+        audio_wr = RING
+        void strings.copy(iso:"STREAM 3 ", msg)
+        void strings.append(msg, conv.str_uw(audio_rate))
         send_line()
         if socket.recv_line(fd, line, len(line) - 1) == socket.SOCKET_ERROR or not strings.startswith(line, iso:"OK") {
             fail("no ok from server")
             void socket.close(fd)
             return
         }
-        ; "OK <TEXT|HIRES|MULTI> 2 <C|S>"
+        ; "OK <TEXT|HIRES|MULTI> 3 <C|S>[A]"
         mode = line[3]
-        contiguous = line[strings.length(line) - 1] == $43
+        ubyte last = strings.length(line) - 1
+        audio = line[last] == $41
+        ubyte sp
+        sp, void = strings.rfind(line, $20)
+        contiguous = line[sp + 1] == $43
         uword jiffies
         when mode {
             $48 -> {
@@ -140,6 +212,10 @@ main {
         void strings.append(msg, conv.str_uw(reads))
         void strings.append(msg, iso:" ")
         void strings.append(msg, conv.str_uw(empty))
+        void strings.append(msg, iso:" ")
+        void strings.append(msg, conv.str_uw(underruns))
+        void strings.append(msg, iso:" ")
+        void strings.append(msg, conv.str_uw(overruns))
         send_line()
         void socket.recv_line(fd, line, 2)  ; give the server time to read it
         void socket.close(fd)
@@ -173,6 +249,15 @@ main {
         txt.print(" reads, ")
         txt.print_uw(empty)
         txt.print(" empty\n")
+        if audio {
+            txt.print("audio ")
+            txt.print_uw(audio_rate)
+            txt.print(" hz: ")
+            txt.print_uw(underruns)
+            txt.print(" underruns, ")
+            txt.print_uw(overruns)
+            txt.print(" dropped\n")
+        }
     }
 
     ; receive and show frames until END, an error or RUN/STOP.
@@ -187,6 +272,8 @@ main {
         repeat {
             uword colors
             ubyte flags
+            if audio and not recv_audio()
+                break
             if contiguous {
                 ; the whole frame in one go, control block in front of the screen
                 if not recv_exact(back - CTRL_SIZE, FRAME_SIZE)
@@ -219,11 +306,14 @@ main {
                     break
             }
 
+            void socket.send(fd, &credit, 1)    ; ready for the next frame
             if flags & FLAG_WARMUP != 0 {
                 ; statistics start after the warm-up frames
                 t0 = cbm.RDTIM16()
                 reads = 0
                 empty = 0
+                underruns = 0
+                overruns = 0
             }
             if flags & FLAG_VSYNC != 0
                 wait_vblank()
@@ -240,6 +330,7 @@ main {
                 frames++
         }
         uword jiffies = cbm.RDTIM16() - t0
+        stop_audio()
         restore_display()
         return jiffies
     }
@@ -283,6 +374,8 @@ main {
                 bitmap = BM_BITMAP_B
                 bank = BANK3
             }
+            if audio and not recv_audio()
+                break
             if not recv_exact(screen - CTRL_SIZE, first)
                 break
             sys.memcopy(screen - CTRL_SIZE, ctrl, CTRL_SIZE)
@@ -295,10 +388,13 @@ main {
             }
             if not recv_exact(bitmap, BITMAP_SIZE)
                 break
+            void socket.send(fd, &credit, 1)    ; ready for the next frame
             if flags & FLAG_WARMUP != 0 {
                 t0 = cbm.RDTIM16()
                 reads = 0
                 empty = 0
+                underruns = 0
+                overruns = 0
             }
             if flags & FLAG_VSYNC != 0
                 wait_vblank()
@@ -311,10 +407,168 @@ main {
                 frames++
         }
         uword jiffies = cbm.RDTIM16() - t0
+        stop_audio()
         c64.SCROLY = saved_d011
         c64.SCROLX = saved_d016
         restore_display()
         return jiffies
+    }
+
+    ; A frame's audio: a count, then the samples into the ring buffer.  What
+    ; does not fit the free space (measured once: waiting for the player to
+    ; free more would pace the whole stream by the audio) is dropped.
+    ; Starts playing with the first samples.
+    sub recv_audio() -> bool {
+        if not recv_exact(&alen, 2)
+            return false
+        if fill_max == 0
+            fill_max = min(alen + alen / 4, RING_SIZE - 1)
+        uword rd = read_rd()
+        uword fill = audio_wr - rd
+        if rd > audio_wr
+            fill += RING_SIZE
+        uword keep = 0
+        if fill < fill_max
+            keep = min(alen, fill_max - fill)
+        uword n = keep
+        while n != 0 {                      ; at most two pieces (the wrap)
+            uword chunk = min(n, RING_END - audio_wr)
+            if not recv_exact(audio_wr, chunk)
+                return false
+            uword w = audio_wr + chunk
+            if w == RING_END
+                w = RING
+            audio_wr = w                    ; the NMI only compares it with audio_rd
+            n -= chunk
+        }
+        n = alen - keep
+        overruns += n
+        while n != 0 {
+            uword part = min(n, len(discard))
+            if not recv_exact(discard, part)
+                return false
+            n -= part
+        }
+        if not audio_running and alen != 0
+            start_audio()
+        return true
+    }
+
+    ; the NMI's read pointer, read again until no tick changed it meanwhile
+    ; (assembly: the compiler would take the second read for the first)
+    asmsub read_rd() -> uword @AY {
+        %asm {{
+-           lda  p8v_audio_rd
+            ldy  p8v_audio_rd+1
+            cmp  p8v_audio_rd
+            bne  -
+            rts
+        }}
+    }
+
+    sub start_audio() {
+        ; the voices at full output (test bit, pulse, gate, sustain 15): a DC
+        ; level that the volume register then modulates, louder on 8580s
+        ubyte v
+        for v in 0 to 14 step 7 {
+            @($d402 + v) = $ff
+            @($d403 + v) = $0f
+            @($d405 + v) = $00
+            @($d406 + v) = $f0
+            @($d404 + v) = $49
+        }
+        nibble = 0
+        saved_nmi = peekw(NMI_VECTOR)
+        c64.CIA2ICR = $7f                   ; no CIA 2 interrupts while switching
+        cx16.r0L = c64.CIA2ICR
+        pokew(NMI_VECTOR, &audio_nmi)
+        c64.CIA2TAL = lsb(audio_latch)
+        c64.CIA2TAH = msb(audio_latch)
+        c64.CIA2CRA = %00010001             ; load the latch, continuous, start
+        c64.CIA2ICR = $81                   ; timer A underflow -> NMI
+        audio_running = true
+    }
+
+    sub stop_audio() {
+        if not audio_running
+            return
+        c64.CIA2ICR = $7f
+        c64.CIA2CRA = 0
+        cx16.r0L = c64.CIA2ICR
+        pokew(NMI_VECTOR, saved_nmi)
+        audio_running = false
+        ubyte v
+        for v in 0 to 14 step 7
+            @($d404 + v) = 0
+    }
+
+    ; timer NMI: the next sample (nibble) to the volume register.  Entered
+    ; from the KERNAL's NMI entry through $0318 (nothing saved yet).
+    asmsub audio_nmi() {
+        %asm {{
+            pha
+            tya
+            pha
+            lda  p8v_audio_rd
+            cmp  p8v_audio_wr
+            bne  _play
+            lda  p8v_audio_rd+1
+            cmp  p8v_audio_wr+1
+            beq  _empty
+_play       ldy  #0
+            lda  (p8v_audio_rd),y
+            ldy  p8v_nibble
+            bne  _low
+            lsr  a                          ; the high nibble first
+            lsr  a
+            lsr  a
+            lsr  a
+            sta  $d418
+            inc  p8v_nibble
+            bne  _ack                       ; (always)
+_low        and  #$0f                       ; then the low one, and the next byte
+            sta  $d418
+            dey
+            sty  p8v_nibble
+            inc  p8v_audio_rd
+            bne  _ack
+            inc  p8v_audio_rd+1
+            lda  p8v_audio_rd+1
+            cmp  #>p8c_RING_END
+            bne  _ack
+            lda  #>p8c_RING
+            sta  p8v_audio_rd+1
+_ack        lda  $dd0d                      ; acknowledge the timer
+            pla
+            tay
+            pla
+            rti
+_empty      inc  p8v_underruns
+            bne  _ack
+            inc  p8v_underruns+1
+            jmp  _ack
+        }}
+    }
+
+    ; true when the CPU runs much faster than the 1 MHz bus clock (turbo).
+    ; The C64U starts a program after a reset (run_prg) at 1 MHz and turbo
+    ; only takes effect ~2.4 s later: wait up to 3 s after the start for it.
+    sub fast_cpu() -> bool {
+        repeat {
+            ; 128000 cycles: ~7.5 jiffies at 1 MHz, 1 or less from 8 MHz
+            uword t = cbm.RDTIM16()
+            repeat 100 {
+                %asm {{
+                    ldx  #0
+-                   dex
+                    bne  -
+                }}
+            }
+            if cbm.RDTIM16() - t <= 3
+                return true
+            if cbm.RDTIM16() - start_jiffies >= 180
+                return false
+        }
     }
 
     ; receive exactly size bytes to dest; false on EOF, error or RUN/STOP

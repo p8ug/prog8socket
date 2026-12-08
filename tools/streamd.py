@@ -4,15 +4,23 @@ streamd - stream screen, color and SID data to a C64 (src/stream.p8).
 
 Protocol (TCP, default port 6465):
 
-  C64:    "STREAM 2\\n"                protocol version 2 (text, hires, multi)
-  server: "OK <mode> 2 <layout>\\n"    mode TEXT, HIRES or MULTI (--mode); layout
+  C64:    "STREAM 3 <rate>\\n"         protocol version 3; rate: the C64's
+                                       audio sample rate in Hz (0 = none)
+  server: "OK <mode> 3 <layout>[A]\\n" mode TEXT, HIRES or MULTI (--mode); layout
                                        C (contiguous) or S (split): the C64's
-                                       receive strategy, the bytes are the same
-  (version 1, "STREAM TEXT 1" -> "OK TEXT 1 <layout>", is text only)
+                                       receive strategy, the bytes are the same;
+                                       A: every frame starts with audio
+  (version 2, "STREAM 2" -> "OK <mode> 2 <layout>", has no audio; version 1,
+  "STREAM TEXT 1" -> "OK TEXT 1 <layout>", is text only)
 
   then frames, each fixed size parts with no headers in between, so the C64
   can receive every part straight to where it belongs:
 
+    audio  (with A only) 2 byte count, little endian, then that many
+           bytes of 4 bit samples for $d418 (SID volume, 0-15), two per
+           byte, high nibble first, at the C64's rate; it plays them from
+           an 11 KB ring buffer on a timer NMI (~8 kHz in turbo, ~4 kHz at
+           1 MHz)
     TEXT   control 33, screen codes 1000, colors 1000           (2033 bytes)
     HIRES  control 33, screen 1000 (two colors per 8x8 cell:
            high nibble for set bits, low for clear), bitmap 8000 (9033 bytes)
@@ -44,9 +52,21 @@ Protocol (TCP, default port 6465):
   for TEXT and MULTI, 1033 for HIRES; with layout S (TEXT only) it is just
   the 33 bytes.  COLOR_DIRECT only works with S.
 
+  Flow control (version 3): after each frame (not END) the C64 sends one
+  byte, ".".  The server keeps at most --credits frames unanswered, so the
+  frames do not wait in the Ultimate's large TCP buffer (seconds of them
+  otherwise): the server's clock then tells where the C64 is.
+
+  The audio is sent by the clock, not per frame: each frame carries the
+  samples due since the last one, kept --audio-lead ms ahead (the C64's
+  buffer, so audio and video stay in step).  With audio the END block also
+  starts with a count (0).  The SID flag is ignored with audio (it would
+  write $d418).
+
   After END the C64 restores its display and sends
-  "STATS <frames> <jiffies> <reads> <empty>\\n"; the server prints a summary
-  and closes.
+  "STATS <frames> <jiffies> <reads> <empty> [<underruns> <overruns>]\\n"
+  (audio samples it had none for, and dropped for a full buffer); the
+  server prints a summary and closes.
 
 Sources:
   plasma   (default, standard library only) moving plasma of shade characters
@@ -65,6 +85,7 @@ Examples:
   python3 tools/streamd.py --lavfi mandelbrot --vfps 30
   python3 tools/streamd.py --video movie.mp4 --loop --vfps 30
   python3 tools/streamd.py --mode multi --video movie.mp4 --vfps 15
+  python3 tools/streamd.py --mode hires --video movie.mp4 --audio video
 """
 
 import argparse
@@ -249,6 +270,57 @@ class VideoSource:
                 f"convert {self.convert_time * 1000 / max(shown, 1):.1f} ms/frame")
 
 
+class AudioSource:
+    """Audio from ffmpeg as $d418 values (4 bit), at the C64's sample rate."""
+
+    def __init__(self, args, rate):
+        self.rate = rate
+        spec = args.video if args.audio == "video" else args.audio
+        if not spec:
+            raise SystemExit("--audio video needs --video")
+        cmd = ["ffmpeg", "-loglevel", "error", "-nostdin"]
+        if spec.startswith("lavfi:"):
+            cmd += ["-f", "lavfi", "-i", spec[6:]]
+        else:
+            if args.loop:
+                cmd += ["-stream_loop", "-1"]
+            cmd += ["-i", spec]
+        # even out the loudness (4 bits leave no room for quiet passages),
+        # cut what a 4 bit DAC at 8 kHz only turns into noise
+        af = f"highpass=f=80,lowpass=f={min(rate * 0.45, 4000):.0f},{args.audio_filter}"
+        cmd += ["-vn", "-ac", "1", "-ar", str(rate), "-af", af, "-f", "u8", "-"]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
+        self.lead = int(rate * args.audio_lead / 1000)
+        self.sent = 0
+        self.start = None
+        self.ended = False
+        # u8 sample -> volume 0-15
+        self.table = bytes(min(15, (v * 16) >> 8) for v in range(256))
+
+    def chunk(self, start):
+        """The samples due now: wall clock since start plus the lead."""
+        if self.start is None:
+            self.start = start
+        due = int((time.monotonic() - self.start) * self.rate) + self.lead
+        # the first chunk is the whole lead: the C64 takes its size as the level
+        # to keep its buffer at (11 KB, two samples a byte)
+        n = max(0, min(due - self.sent, 22000)) & ~1
+        data = b""
+        if n and not self.ended:
+            data = self.proc.stdout.read(n)
+            if len(data) < n:
+                self.ended = True
+                data = data[:len(data) & ~1]
+        self.sent += len(data)
+        v = data.translate(self.table)
+        packed = bytes(h << 4 | l for h, l in zip(v[0::2], v[1::2]))
+        return len(packed).to_bytes(2, "little") + packed
+
+    def close(self):
+        self.proc.kill()
+        self.proc.wait()
+
+
 def sid_regs(t: int) -> bytes:
     """A slow triangle wave sweep on voice 1."""
     freq = int(3000 + 2000 * math.sin(t / 25))
@@ -293,16 +365,25 @@ class Streamer:
 
     async def session(self, reader, writer):
         a = self.args
+        self.answers = 0
         hello = await readline(reader, 10)
         self.log(f"<- {hello}")
         words = hello.upper().split()
-        version = 2 if words[:2] == ["STREAM", "2"] else 1 if words[:3] == ["STREAM", "TEXT", "1"] else 0
+        version = 0
+        if words[:1] == ["STREAM"] and len(words) >= 2 and words[1] in ("2", "3"):
+            version = int(words[1])
+        elif words[:3] == ["STREAM", "TEXT", "1"]:
+            version = 1
         mode = a.mode
         if version == 0 or (version == 1 and mode != "text"):
-            writer.write(f"ERR expected STREAM 2 (or STREAM TEXT 1 for --mode text)\n".encode())
+            writer.write(f"ERR expected STREAM 3 <rate> (or STREAM 2, STREAM TEXT 1)\n".encode())
             return
+        rate = int(words[2]) if version == 3 and len(words) >= 3 and words[2].isdigit() else 0
+        if a.audio and not rate:
+            self.log("the C64 plays no audio (it did not send STREAM 3 <rate>): audio off")
+        audio = AudioSource(a, rate) if a.audio and rate else None
         layout = "S" if a.layout == "split" and mode == "text" else "C"
-        writer.write(f"OK {mode.upper()} {version} {layout}\n".encode())
+        writer.write(f"OK {mode.upper()} {version} {layout}{'A' if audio else ''}\n".encode())
         # parts after the control block, and what the C64 takes in its first receive
         first = {"text": 2 * CELLS if layout == "C" else 0, "hires": CELLS, "multi": 2 * CELLS}[mode]
         frame_size = CTRL_SIZE + {"text": 2 * CELLS, "hires": CELLS + 8000, "multi": 2 * CELLS + 8000}[mode]
@@ -310,7 +391,9 @@ class Streamer:
         flags = 0
         if a.vsync:
             flags |= FLAG_VSYNC
-        if a.sid:
+        if a.sid and audio:
+            self.log("--sid writes $d418, which plays the audio: ignored")
+        elif a.sid:
             flags |= FLAG_SID
         if a.color_direct:
             flags |= FLAG_COLOR_DIRECT
@@ -320,15 +403,17 @@ class Streamer:
             self.log("color_direct needs --layout split: ignored")
             flags &= ~FLAG_COLOR_DIRECT
         self.log(f"streaming {a.frames or 'endless'} frames, mode={mode} layout={layout} vsync={a.vsync} sid={a.sid} "
-                 f"color_direct={a.color_direct} fps={a.fps or 'max'}")
+                 f"color_direct={a.color_direct} fps={a.fps or 'max'} audio={f'{rate} Hz' if audio else 'off'}")
 
         if mode != "text" and not (a.video or a.lavfi):
             a.lavfi = "mandelbrot=size=640x400:rate=30"
         video = bool(a.video or a.lavfi)
-        if video and a.realtime:
+        if (video and a.realtime) or audio:
             # Keep little unsent data queued, so drain() waits when the C64
             # falls behind and the video source can drop frames; otherwise
             # the socket buffers hold dozens of frames and it plays slowly.
+            # Audio needs it too: its samples are timed by the clock when a
+            # frame is written, so frames must not wait in buffers.
             sock = writer.get_extra_info("socket")
             lowat = getattr(socket, "TCP_NOTSENT_LOWAT", None)
             if lowat is not None:
@@ -340,10 +425,15 @@ class Streamer:
         silent = bytes(25)
         t0 = time.monotonic()
         t = 0
+        last_write = None
+        gaps = []
+        waits = []              # (waiting for the C64's answers, getting the frame)
         total = a.frames + a.warmup if a.frames else 0
         try:
             while total == 0 or t < total:
+                tn = time.monotonic()
                 parts = await source.next(t)
+                tn = time.monotonic() - tn
                 if parts is None:
                     self.log("end of video")
                     break
@@ -351,9 +441,25 @@ class Streamer:
                 f = flags | (FLAG_WARMUP if t < a.warmup else 0)
                 bg = source.background
                 border = 0 if mode == "hires" else bg
+                tw = time.monotonic()
+                if version == 3 and a.credits:
+                    # wait until at most credits - 1 frames are unanswered
+                    while t - self.answers >= a.credits:
+                        got = await asyncio.wait_for(reader.read(256), timeout=30)
+                        if not got:
+                            raise ConnectionError("closed while streaming")
+                        self.answers += got.count(b".")
+                if t >= a.warmup:
+                    waits.append((time.monotonic() - tw, tn))
                 frame = control(t, f, border, bg, sid) + b"".join(parts)
+                if audio:
+                    frame = audio.chunk(getattr(source, "start", None) or t0) + frame
                 writer.write(frame)
                 await writer.drain()
+                now = time.monotonic()
+                if last_write is not None and t >= a.warmup:
+                    gaps.append(now - last_write)
+                last_write = now
                 t += 1
                 if a.fps:
                     ahead = t0 + t / a.fps - time.monotonic()
@@ -361,15 +467,27 @@ class Streamer:
                         await asyncio.sleep(ahead)
         finally:
             source.close()
+            if audio:
+                audio.close()
         # silence the SID with the END block
-        end = control(t, FLAG_END | (FLAG_SID if a.sid else 0), 14, 6, silent)
+        end = control(t, FLAG_END | (FLAG_SID if a.sid and not audio else 0), 14, 6, silent)
         end += bytes(first)
+        if audio:
+            end = bytes(2) + end
         writer.write(end)
         await writer.drain()
         sent = time.monotonic() - t0
-        self.log(f"sent {t} frames ({a.warmup} warm-up) in {sent:.2f}s{source.summary()}")
+        self.log(f"sent {t} frames ({a.warmup} warm-up) in {sent:.2f}s{source.summary()}"
+                 + (f", audio {audio.sent} samples ({audio.sent / rate:.2f}s)" if audio else ""))
+        if gaps:
+            gaps.sort()
+            self.log(f"time between frames: median {gaps[len(gaps) // 2] * 1000:.0f} ms, "
+                     f"99% {gaps[int(len(gaps) * 0.99)] * 1000:.0f} ms, max {gaps[-1] * 1000:.0f} ms; "
+                     f"longest wait for the C64 {max(w for w, _ in waits) * 1000:.0f} ms, "
+                     f"longest frame preparation {max(n for _, n in waits) * 1000:.0f} ms, "
+                     f"at frame {a.warmup + max(range(len(waits)), key=lambda i: waits[i][0])}")
 
-        stats = await readline(reader, 30)
+        stats = (await readline(reader, 30)).lstrip(".")      # answers not read yet
         self.log(f"<- {stats}")
         p = stats.split()
         if len(p) >= 5 and p[0].upper() == "STATS":
@@ -380,6 +498,10 @@ class Streamer:
             print(f"C64: {frames} frames in {secs:.2f}s = {frames / secs:.1f} fps, "
                   f"{nbytes / secs / 1000:.1f} KB/s, {reads / max(frames, 1):.1f} reads/frame, "
                   f"{empty} empty reads", flush=True)
+            if audio and len(p) >= 7:
+                under, over = int(p[5]), int(p[6])
+                print(f"C64 audio: {under} samples underrun ({under / rate * 1000:.0f} ms), "
+                      f"{over} dropped for a full buffer", flush=True)
             print("=" * 60, flush=True)
             self.ok = frames == max(t - a.warmup, 0)
 
@@ -417,6 +539,16 @@ async def main():
                    help="characters to use: all, ascii (classic aalib), blocks")
     v.add_argument("--charset", choices=["upper", "lower"], default="upper")
     v.add_argument("--chargen", help="C64 character ROM file (default: VICE's)")
+    ap.add_argument("--credits", type=int, default=3,
+                    help="frames sent ahead of the C64's answers (protocol 3), 0 = no flow control")
+    au = ap.add_argument_group("audio (needs ffmpeg; the C64 plays 4 bit samples on $d418)")
+    au.add_argument("--audio", help="audio file, 'video' (the --video file's sound) or lavfi:SPEC, "
+                                    "e.g. lavfi:sine=f=440")
+    au.add_argument("--audio-lead", type=float, default=2000,
+                    help="ms of audio sent ahead of the video: covers network stalls (the C64 "
+                         "buffers up to 1.25 times the lead, 2.8 s at 8 kHz)")
+    au.add_argument("--audio-filter", default="dynaudnorm=f=150:g=15:p=0.95",
+                    help="ffmpeg filter for loudness (default dynaudnorm)")
     ap.add_argument("--once", action="store_true", help="exit after one session (exit code 0 if complete)")
     ap.add_argument("--timeout", type=float, default=0, help="with --once: give up after this many seconds")
     args = ap.parse_args()

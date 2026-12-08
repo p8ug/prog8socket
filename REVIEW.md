@@ -455,3 +455,41 @@ Daylight clip (sample_bison.mp4, 4K 29.97 fps, decoded ~14x realtime on
 the Mac), realtime at 64 MHz: multicolor 23.9 fps, hires 27.8 fps.  Straw
 grass matches light grey in plain YUV; `--space yuv2 --saturation 1.8`
 (chroma counted double, new) keeps it yellow/brown and the bison brown.
+
+## SID audio (2026-12-07)
+
+Protocol 3: the C64 sends `STREAM 3 <rate>`; with `streamd.py --audio
+video|FILE|lavfi:SPEC` the reply ends in `A` and every frame starts with a
+count and that many bytes of 4 bit samples (two per byte) for $d418.  A
+CIA 2 timer NMI plays them from an 11 KB ring at $9400-$bfff (BASIC ROM
+switched out while streaming): 7990 Hz in turbo, 3995 Hz at 1 MHz (NTSC;
+8010/4005 on PAL), about 60 cycles a tick.  The C64 sends "." after each
+frame and the server keeps at most 3 frames unanswered (`--credits`).
+
+Things found on the way:
+- Without flow control the Ultimate's TCP receive buffer (~130 KB) held
+  seconds of frames: the server wrote them in bursts, so audio timed by
+  its clock came in bursts too (and realtime video lagged by a second).
+- Waiting for ring space instead of dropping paced the whole stream by the
+  audio player (75 tiny reads a frame, 24 fps instead of 59).
+- After run_prg the C64U runs the program at 1 MHz for ~2.4 s before turbo
+  takes effect: the speed check waits up to 3 s.  (This is probably part
+  of the "first connection is slow" effect in the earlier measurements.)
+- The IRQ path through the KERNAL (~100 cycles a tick) left 1 MHz streams
+  at 0.4 fps; the NMI costs ~60.
+- Over WiFi the stream stalls for 1.2-1.9 s about once or twice a minute
+  (waiting on the network; no UCI timeouts or retries).  The default 2 s
+  audio lead covers that; the C64 keeps its buffer at most 1.25 times the
+  first chunk (the lead) and drops the rest, so audio stays in step.
+
+Trailer and bison clip with sound, realtime: no underruns, nothing dropped.
+
+| CPU    | mode  | fps  | audio   |
+|--------|-------|------|---------|
+| 1 MHz  | text  | 6.0  | 3995 Hz |
+| 64 MHz | hires | 22.3 | 7990 Hz |
+| 64 MHz | multi | 16-20| 7990 Hz |
+
+The C64U's own audio stream needs wired Ethernet (it is on WiFi), so the
+sound was checked by reading the ring back (a test tone's samples match
+the server's bytes), not by ear.
