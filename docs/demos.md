@@ -10,6 +10,8 @@
 | `netbench.p8` | C64, X16 | TCP receive throughput |
 | `soak.p8` | C64, X16 | Opens, uses and closes connections for a long time, to find leaks |
 | `stream.p8` | C64 | Shows a text or bitmap video stream with sound from `tools/streamd.py` |
+| `ovltest.p8` | C64 (p8p8) | What works in p8p8's overlays (REU) and what they cost, see [overlays](overlays.md) |
+| `nettestovl.p8`, `nettestovl2.p8` | C64 (p8p8) | The test suite with the socket library in overlays |
 | `nk.p8` | C64, X16 | Sends a project's source files (listed in `file.nk`) to a network compile server and asks it to compile them |
 
 `demo/c64`, `demo/c128` and `demo/cx16` hold the demos' own platform
@@ -46,6 +48,8 @@ set (otherwise with the `c64u` tool):
 ```
 C64U_HOST=192.168.1.64 make run-nettest           # the test suite
 C64U_HOST=192.168.1.64 make run-soak SOAK_MINUTES=30
+C64U_HOST=192.168.1.64 make run-ovltest            # p8p8 overlays (REU)
+C64U_HOST=192.168.1.64 make run-nettestovl         # the suite, library in an overlay
 C64U_HOST=192.168.1.64 make run-stream STREAM_ARGS="--frames 1000"
 ```
 

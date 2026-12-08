@@ -552,3 +552,18 @@ program and in the socket_base.p8 notes.  Measured: about 130 bytes for the
 first defer of a program (p8p8's defer stack), 45 when it has one already;
 close_all() itself is 25.  On the C64U it closed open sockets on a normal
 return and on sys.exit(), which p8p8 also unwinds (also from a helper sub).
+
+## p8p8 overlays (2026-12-08)
+
+demo/ovltest.p8 (overlay behavior and speed) and demo/nettestovl*.p8 (the
+suite with the library in overlays), on the C64U at 1 and 64 MHz; details
+in docs/overlays.md.  All behavior tests pass; the suite passes with the
+library in overlays.  Found: defer in an overlay subroutine does not build
+(missing p8ovt_..._prog8_invoke_defers); the program asks for <module>.non
+while -o writes <output>.non; 80 nested cross-overlay calls overran the
+stack.  Earlier guesses (turbo, the network, zero page) were wrong: the
+failed loads were the file name, and slow loads (320 B/s from the emulated
+1541) looked like hangs.  Both compiler bugs (defer, the file name) were
+fixed in p8p8 the same day; ovltest got its real defer test back and
+passes 16/0/0.  docs/reu-requirements.md collects what the library would
+want from a shared REU library (p8p8's xmem is the first pass at it).

@@ -67,6 +67,15 @@ when writing or debugging `%asm`, `asmsub`, `extsub`, or `.asm` code.
 
 # Agent context
 
+## p8p8 documentation
+
+The programs are built with p8p8 (`p8c`).  Its documentation for writing
+programs is installed in `~/.local/share/doc/p8p8`: read it for what is
+p8p8's own and not in the Prog8 reference material, above all
+`docs/OVERLAYS.md` (`%overlay`, the REU on the C64) and
+`docs/DIFFERENCES.md` (where p8p8 differs from `prog8c`).  This project's
+own findings about overlays are in `docs/overlays.md`.
+
 ## Prog8 language overview
 
 The `.prog8-reference` directory holds the Prog8 and 6502 assembler portions
