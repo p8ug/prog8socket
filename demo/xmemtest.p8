@@ -42,7 +42,7 @@ main {
     bool have_stream
 
     ubyte[xstream.STATE] download
-    uword rxbuf = memory("rxbuf", 1024, 0)
+    uword rxbuf = memory("rxbuf", max(1024, socket.MAX_RECV), 0)    ; recv() and 1k stream blocks
 
     sub start() {
         txt.lowercase()

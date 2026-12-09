@@ -14,7 +14,7 @@ namespace whatever the driver.
 | `SOCKET_ERROR` (`$ffff`) | returned by the `uword` functions on failure |
 | `errno` | why the last call failed; `strerror(errno)` is the text |
 | `timeout` | jiffies (1/60 s) the waiting helpers wait without progress; default `5 * 60` |
-| `MAX_SEND`, `MAX_RECV` | the most one `send()` / `recv()` moves (driver dependent) |
+| `MAX_SEND`, `MAX_RECV` | the most one `send()` / `recv()` moves (driver dependent, see [drivers](drivers.md)).  A buffer passed to `recv()` with size `MAX_RECV` must hold `MAX_RECV` bytes: size buffers with it, e.g. `memory("rxbuf", socket.MAX_RECV, 0)` |
 
 ## Setting up
 

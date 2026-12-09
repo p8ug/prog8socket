@@ -18,7 +18,10 @@ The library's files, all in `src/`:
 For the Commodore 64 Ultimate, the Ultimate 64 and the Ultimate-II+
 cartridge, through the Ultimate Command Interface at `$DF1C`.
 
-- `MAX_SEND` 893 bytes, `MAX_RECV` 892 bytes.
+- `MAX_SEND` 893 bytes.  `MAX_RECV` 1472 bytes, the most the firmware sends
+  for one read (in two reply blocks); 892 (one block) with
+  `socket_features.BIG_READS` off.  A UDP datagram of up to 1472 bytes,
+  the largest that needs no IP fragments, arrives whole.
 - The firmware resolves host names itself during `connect()`.
 - UDP `bind()` needs firmware with `OPEN_UDP_LOCAL`; elsewhere `connect()`
   fails with `EOPNOTSUPP`.  `connect(fd, "0.0.0.0", port)` on a bound socket
@@ -68,6 +71,7 @@ a switch that is off is left out of the program:
 | Switch | Default | Effect |
 |--------|---------|--------|
 | `TRACK_SOCKETS` | `true` | [Socket tracking](#socket-tracking) (UCI only) |
+| `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and the driver's reply buffer is 580 bytes smaller |
 
 To change one, copy `socket_features.p8` (keeping the block name and every
 constant) into a directory of the program that comes before the library's

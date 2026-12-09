@@ -42,7 +42,7 @@ main {
     const ubyte KIND_ABANDON = 2
     str[] kind_names = ["echo", "source", "abandon"]
 
-    uword rxbuf = memory("rxbuf", 1024, 256)
+    uword rxbuf = memory("rxbuf", socket.MAX_RECV, 256)
     uword txbuf = memory("txbuf", 256, 256)
     str line = "?" * 100
     str msg = "?" * 220

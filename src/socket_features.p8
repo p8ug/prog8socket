@@ -19,4 +19,12 @@ socket_features {
     ; call socket.close() / close_all() on every way out, also RUN/STOP.
     ; Do not use tape I/O with it on.
     const bool TRACK_SOCKETS = true
+
+    ; UCI (C64/C128): let one recv() move up to 1472 bytes (MAX_RECV), the most
+    ; the firmware sends for one READ_SOCKET (in two reply blocks).  A UDP
+    ; datagram of up to 1472 bytes then arrives whole.  Off: MAX_RECV is 892
+    ; (one reply block), a longer datagram is cut off (EMSGSIZE), and the
+    ; driver's reply buffer is about 580 bytes smaller.  Buffers that are
+    ; passed to recv() with size MAX_RECV must hold MAX_RECV bytes.
+    const bool BIG_READS = true
 }

@@ -23,6 +23,7 @@
 ;
 
 %import strings
+%import socket_features
 
 socket_uci_hw {
     %option ignore_unused
@@ -92,9 +93,13 @@ socket_uci_hw {
 
     ; largest WRITE_SOCKET payload: the command queue less target, command, handle
     const uword MAX_WRITE       = CMD_QUEUE_SZ - 3
-    ; largest READ_SOCKET request that fits one reply block with its 2 byte
-    ; header, with the margin ultimate_lib.c uses
-    const uword MAX_READ        = DATA_QUEUE_SZ - 4
+    ; largest READ_SOCKET request.  The firmware takes up to 1472 bytes
+    ; (1473 is refused with status 82) and sends a reply over 892 bytes in
+    ; two blocks (Data More, then Data Last).  Without BIG_READS: one reply
+    ; block, the request that fits it with its 2 byte header and the margin
+    ; ultimate_lib.c uses.
+    const uword FIRMWARE_MAX_READ = 1472
+    const uword MAX_READ        = if socket_features.BIG_READS FIRMWARE_MAX_READ else DATA_QUEUE_SZ - 4
 
     ; status codes that are not the firmware's
     const ubyte STATUS_PROTOCOL = $fd   ; interface would not take the command
@@ -117,9 +122,9 @@ socket_uci_hw {
     const ubyte S_INTERNAL      = 86
     const ubyte S_PORT_IN_USE   = 89
 
-    ; reply buffers.  The data buffer holds the largest READ the firmware
-    ; accepts (1472) plus the header, for firmware that sends Data More blocks.
-    const uword DATA_BUF_SZ     = 1536
+    ; reply buffers.  The data buffer holds the largest READ plus its 2 byte
+    ; header and a terminating 0 (896 or 1476 bytes).
+    const uword DATA_BUF_SZ     = MAX_READ + 4
     uword data      = memory("uci_data", DATA_BUF_SZ, 256)
     uword status    = memory("uci_status", STATUS_QUEUE_SZ, 256)
     uword cmdbuf    = memory("uci_cmd", 256, 256)
@@ -146,6 +151,7 @@ socket_uci_hw {
     uword count_retries
     uword count_recoveries
     uword count_dropped     ; reply bytes that did not fit the data buffer
+    uword count_more        ; Data More blocks followed (replies over one block)
 
     ; ------------------------------------------------------------------
     ; interface level
@@ -247,6 +253,7 @@ socket_uci_hw {
             if (status_reg & ST_STATE) != STATE_DATA_MORE
                 break
             ; more blocks follow: accept this one and wait for the next
+            count_more++
             control_reg = CTL_DATA_ACC
             t0 = cbm.RDTIM16()
         }

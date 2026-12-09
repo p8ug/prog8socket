@@ -49,7 +49,7 @@ SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2
 PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
-PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg
+PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
@@ -57,7 +57,7 @@ LIBSRCS	+= src/socket_features.p8
 SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/socket_uci_hw.p8 src/c64/socket_platform.p8 demo/c64/nk_platform.p8 demo/c64/clock_platform.p8 $(CONFIG)
 SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/socket_calypso_hw.p8 src/cx16/socket_platform.p8 demo/cx16/nk_platform.p8 demo/cx16/clock_platform.p8 $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -77,18 +77,19 @@ build/%cx16.prg: demo/%.p8 $(SRCSCX16) | build
 	$(PCC) $(PCCARGSCX16) -o $@ $<
 
 # syntax / semantic check of every program with both compilers
-# ("condition is always true" is left out: the feature switches in
-# socket_features.p8 are constants on purpose, so the code they turn off folds away)
+# ("condition is always true/false" is left out: the feature switches in
+# socket_features.p8 and MAX_RECV are constants on purpose, so the code they
+# turn off folds away)
 check: $(CONFIG)
 	@for pt in main:c64 main:cx16 nk:c64 nk:cx16 nettest:c64 nettest:cx16 ntp:c64 ntp:cx16 \
-			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16; do \
+			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16 bigread:c64; do \
 		p=$${pt%:*}; t=$${pt#*:}; \
 		{ \
 			echo "check $$p ($$t)"; \
 			$(PCC) -check -srcdirs build/gen:demo:demo/$$t:src:src/$$t -target $$t demo/$$p.p8 || exit 1; \
 			$(PCCCHECK) -check -quiet -srcdirs build/gen:demo:demo/$$t:src:src/$$t -target $$t demo/$$p.p8 > build/check.log 2>&1 \
 				|| { cat build/check.log; exit 1; }; \
-			grep -h "WARN\|ERROR" build/check.log | grep -v "condition is always true" || true; \
+			grep -h "WARN\|ERROR" build/check.log | grep -v "condition is always \(true\|false\)" || true; \
 		}; \
 	done
 	@# p8p8 only (%overlay): prog8c has no overlays
@@ -118,6 +119,10 @@ run-xmemtest: build/xmemtestc64.prg
 	PORT=$(PORT) LOG=build/xmemtest.log tools/c64u_nettest.sh build/xmemtestc64.prg
 run-xmemtestovl: build/xmemtestovlc64.prg
 	PORT=$(PORT) LOG=build/xmemtestovl.log tools/c64u_nettest.sh build/xmemtestovlc64.prg
+
+# reads of more than one UCI reply block: does the firmware send Data More? (demo/bigread.p8)
+run-bigread: build/bigreadc64.prg
+	PORT=$(PORT) LOG=build/bigread.log tools/c64u_nettest.sh build/bigreadc64.prg
 
 # connection soak test on the C64 Ultimate (see demo/soak.p8)
 SOAK_MINUTES ?= 30

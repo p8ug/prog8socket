@@ -281,9 +281,10 @@ At 20 MHz (turbo on): about 85 KB/s down, 178 KB/s up, 47 KB/s bidirectional.
 - The Calypso driver is untested. Its connect, poll and recv logic follows the old code.
 - Done (2026-12-09): nk, ported to this API, works on the C64U against `prog8nkd`
   on a Linux server and, with the new protocol in `../prog8nk`, on a Mac.
-- Optional upstream commands: `OPEN_UDP_LOCAL` ($0A, UDP from a chosen local
-  port), and reads up to 1472 bytes with Data More (the driver already
-  follows Data More blocks).
+- Optional upstream command: `OPEN_UDP_LOCAL` ($0A, UDP from a chosen local
+  port).
+- Done (2026-12-09): reads of up to 1472 bytes with Data More, see "Big
+  reads" below.
 - Bidirectional speed is limited by the 40 ms empty reads. A UDP or receive
   side benchmark with fewer empty polls would show the remaining headroom.
 
@@ -584,3 +585,32 @@ failed loads were the file name, and slow loads (320 B/s from the emulated
 fixed in p8p8 the same day; ovltest got its real defer test back and
 passes 16/0/0.  docs/reu-requirements.md collects what the library would
 want from a shared REU library (p8p8's xmem is the first pass at it).
+
+## Big reads (2026-12-09)
+
+demo/bigread.p8 (`make run-bigread`, C64 only) calls the UCI layer past
+MAX_RECV.  Firmware 1.2.1 answers a READ_SOCKET of up to 1472 bytes, TCP
+and UDP, in two reply blocks (Data More, then Data Last); the driver's Data
+More loop and its straight-to-the-caller path (read_socket_into) put them
+together correctly, and the rest of a TCP stream follows on.  A request of
+1473 or more is refused with status 82 (out of range) and the connection
+keeps working.  The 892 byte truncation seen before came only from our
+892 byte requests.  New counter: socket_uci_hw.count_more.
+
+256 KB downloads, read_socket_into, no data check, two runs each:
+
+| CPU | 892 byte reads | 1472 byte reads |
+|-----|----------------|-----------------|
+| 64 MHz | 291 KB/s, 311 reads | 308-315 KB/s, 180 reads |
+| 1 MHz | 32.6 KB/s, 294 reads | 33.4 KB/s, 179 reads |
+
+New switch socket_features.BIG_READS (on by default): MAX_RECV is 1472
+instead of 892, and the reply buffer is MAX_READ + 4 bytes (1476, or 896
+with it off; it was 1536).  netbench, soak and xmemtest size their receive
+buffers with MAX_RECV now (they had 1024 bytes); netbench's screen-copy
+mode reads at most a screen.  nettest: "udp truncation" reads a 1400 byte
+datagram with recv(..., 500) (a datagram over 1472 bytes would need IP
+fragments), and the new "udp 1472 whole" expects the whole datagram, or
+MAX_RECV bytes and EMSGSIZE with the switch off.  On the C64U at 64 MHz:
+nettest 33 pass, 0 fail, 3 skip with the switch on and off; netbench
+discard 305 KB/s with 719 reads per MB.

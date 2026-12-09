@@ -38,7 +38,7 @@ main {
     str[] mode_names = [iso:"discard", iso:"screen-direct", iso:"screen-copy"]
     ubyte[] pass_modes = [MODE_DISCARD, MODE_DIRECT, MODE_COPY]
 
-    uword rxbuf = memory("rxbuf", 1024, 256)
+    uword rxbuf = memory("rxbuf", socket.MAX_RECV, 256)
     str line = "?" * 100
     str msg = "?" * 160
     str results = "?" * 250          ; screen summary (petscii), shown at the end
@@ -96,6 +96,8 @@ main {
             uword n
             when mode {
                 MODE_DIRECT -> n = socket.recv(fd, SCREEN + fill, min(SCREEN_SIZE - fill, socket.MAX_RECV))
+                ; a copy must not be more than a screen past the fill point
+                MODE_COPY -> n = socket.recv(fd, rxbuf, min(SCREEN_SIZE, socket.MAX_RECV))
                 else -> n = socket.recv(fd, rxbuf, socket.MAX_RECV)
             }
             if n == socket.SOCKET_ERROR {
@@ -133,7 +135,7 @@ main {
                 }
                 else -> {
                     fill += n
-                    if fill >= SCREEN_SIZE {
+                    while fill >= SCREEN_SIZE {     ; a read can be over a screen
                         fill -= SCREEN_SIZE
                         frames++
                     }

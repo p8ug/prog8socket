@@ -13,6 +13,7 @@
 | `ovltest.p8` | C64 (p8p8) | What works in p8p8's overlays (REU) and what they cost, see [overlays](overlays.md) |
 | `nettestovl.p8`, `nettestovl2.p8` | C64 (p8p8) | The test suite with the socket library in overlays |
 | `xmemtest.p8`, `xmemtestovl.p8` | C64 (p8p8) | A 256 KB download into an `xstream` in the REU (p8p8's `xmem`), read back and checked; the second with its code in an overlay. See [REU requirements](reu-requirements.md) |
+| `bigread.p8` | C64 | Reads of more than one UCI reply block (up to 1472 bytes): what the firmware does, and 892 against 1472 byte reads timed |
 | `nk.p8` | C64, X16 | Sends a project's source files (listed in `file.nk`) to a network compile server and asks it to compile them |
 
 `demo/c64`, `demo/c128` and `demo/cx16` hold the demos' own platform
@@ -52,6 +53,7 @@ C64U_HOST=192.168.1.64 make run-soak SOAK_MINUTES=30
 C64U_HOST=192.168.1.64 make run-ovltest            # p8p8 overlays (REU)
 C64U_HOST=192.168.1.64 make run-nettestovl         # the suite, library in an overlay
 C64U_HOST=192.168.1.64 make run-xmemtest           # a download into the REU (xmem)
+C64U_HOST=192.168.1.64 make run-bigread            # reads over one UCI block
 C64U_HOST=192.168.1.64 make run-stream STREAM_ARGS="--frames 1000"
 # a video from stdin, here as yt-dlp downloads it, with its sound
 yt-dlp -o - VIDEO_ID 2>build/ytdlp.log | C64U_HOST=192.168.1.64 make run-stream \

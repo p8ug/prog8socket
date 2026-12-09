@@ -100,6 +100,7 @@ main {
         run("udp echo", t_udp())
         run("udp boundaries", t_udp_bounds())
         run("udp truncation", t_udp_trunc())
+        run("udp 1472 whole", t_udp_whole())
         run("udp wrong port", t_udp_wrongport())
         run("udp closed port", t_udp_closed())
         run("udp multi 3", t_udp_multi())
@@ -1174,14 +1175,25 @@ main {
         return PASS
     }
 
-    ; a datagram larger than a read: the first MAX_RECV bytes, the rest gone
+    ; a datagram larger than the read: the first TRUNC_READ bytes, the rest gone
     sub t_udp_trunc() -> ubyte {
+        const uword TRUNC_READ = 500
         ubyte fd = udp_open(cfg.server, 0)
         if fd == socket.INVALID_SOCKET
             return FAIL
         if not udp_cmd(fd, iso:"U:SEND", 1, 1400, $ffff)
             return FAIL
-        uword n = udp_wait(fd, rxbuf, 120)
+        uword n
+        uword t0 = cbm.RDTIM16()
+        repeat {
+            n = socket.recv(fd, rxbuf, TRUNC_READ)
+            if n != socket.SOCKET_ERROR or socket.errno != socket.EWOULDBLOCK
+                break
+            if cbm.RDTIM16() - t0 >= 120 {
+                socket.errno = socket.ETIMEDOUT
+                break
+            }
+        }
         if n == socket.SOCKET_ERROR {
             det("no datagram: ")
             det_errno()
@@ -1196,7 +1208,7 @@ main {
             det(", truncation reported")
         else
             det(", not reported")
-        if n != socket.MAX_RECV or not pattern_ok(rxbuf, n, 0) {
+        if n != TRUNC_READ or not pattern_ok(rxbuf, n, 0) {
             det(", bad data")
             return FAIL
         }
@@ -1220,6 +1232,42 @@ main {
             return FAIL
         }
         return PASS
+    }
+
+    ; The largest datagram that needs no IP fragments on a 1500 byte MTU
+    ; (1472 bytes) arrives whole when it fits MAX_RECV (UCI with
+    ; socket_features.BIG_READS), else cut to MAX_RECV with EMSGSIZE.
+    sub t_udp_whole() -> ubyte {
+        const uword SIZE = 1472
+        ubyte fd = udp_open(cfg.server, 0)
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        if not udp_cmd(fd, iso:"U:SEND", 1, SIZE, $ffff)
+            return FAIL
+        uword n = udp_wait(fd, rxbuf, 120)
+        if n == socket.SOCKET_ERROR {
+            det("no datagram: ")
+            det_errno()
+            return FAIL
+        }
+        bool cut = socket.errno == socket.EMSGSIZE
+        detn(n)
+        det(" of ")
+        detn(SIZE)
+        if cut
+            det(", cut off")
+        if not pattern_ok(rxbuf, n, 0) {
+            det(", bad data")
+            return FAIL
+        }
+        if socket.MAX_RECV >= SIZE {
+            if n == SIZE and not cut
+                return PASS
+        } else {
+            if n == socket.MAX_RECV and cut
+                return PASS
+        }
+        return FAIL
     }
 
     ; a connected UDP socket takes datagrams only from its peer's port

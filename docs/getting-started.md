@@ -87,5 +87,7 @@ main {
   `recv_line()` wait, up to `socket.timeout` jiffies without progress.
 - **Sizes are limited per call:** `send()` and `recv()` move at most
   `MAX_SEND` / `MAX_RECV` bytes.  `send_all()` and `recv_all()` loop.
+  `MAX_RECV` differs per driver and setting (1472, 892 or 255), so size
+  receive buffers with it rather than with a number.
 - **Errors** are in `socket.errno`; `socket.strerror(errno)` gives the
   text.
