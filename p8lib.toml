@@ -2,6 +2,7 @@
 name = "socket"
 description = "BSD Socket style network library."
 license = "MIT"
+docs = ["README.md", "docs/getting-started.md", "docs/api.md", "docs/drivers.md", "docs/overlays.md"]
 prog8 = "14"             # the oldest version of the language this is written for
 
 [targets]
