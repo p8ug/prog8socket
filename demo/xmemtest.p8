@@ -42,7 +42,9 @@ main {
     bool have_stream
 
     ubyte[xstream.STATE] download
-    uword rxbuf = memory("rxbuf", max(1024, socket.MAX_RECV), 0)    ; recv() and 1k stream blocks
+    ; recv() and 1k stream blocks (an if, not max(): p8c does not fold max() yet)
+    const uword RXBUF_SZ = if socket.MAX_RECV > 1024 socket.MAX_RECV else 1024
+    uword rxbuf = memory("rxbuf", RXBUF_SZ, 0)
 
     sub start() {
         txt.lowercase()
@@ -145,10 +147,12 @@ main {
         long at = xmem.find("sockdl")
         det("at $")
         det(conv.str_ulhex(at))
+        ; the area: the catalog ($1000 bytes), then $1000 per overlay (overlay
+        ; n at n * $1000); the stream must lie behind both
+        long used = ((overlay_count() as long) + 1) * $1000
         det(", catalog+overlays ")
-        detl(xmem.overlays_size())
-        ; the stream must lie behind the catalog and the overlays (overlays_size() has both)
-        if at < (xmem.base_bank as long) * $10000 + xmem.overlays_size() {
+        detl(used)
+        if at < (xmem.base_bank as long) * $10000 + used {
             det(" overlaps")
             return FAIL
         }
@@ -235,6 +239,15 @@ main {
 
     sub detn(uword value) {
         det(conv.str_uw(value))
+    }
+
+    ; the highest overlay number of this program, 0 without overlays
+    ; (p8_overlay_count: p8p8 defines it for library code, docs/TARGETS.md)
+    asmsub overlay_count() -> ubyte @A {
+        %asm {{
+            lda  #p8_overlay_count
+            rts
+        }}
     }
 
     sub detl(long value) {
