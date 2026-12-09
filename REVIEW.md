@@ -279,7 +279,8 @@ At 20 MHz (turbo on): about 85 KB/s down, 178 KB/s up, 47 KB/s bidirectional.
 ## Still open
 
 - The Calypso driver is untested. Its connect, poll and recv logic follows the old code.
-- `nk.p8` is ported and compiles, but has not been run against `prog8nkd` on hardware.
+- Done (2026-12-09): nk, ported to this API, works on the C64U against `prog8nkd`
+  on a Linux server and, with the new protocol in `../prog8nk`, on a Mac.
 - Optional upstream commands: `OPEN_UDP_LOCAL` ($0A, UDP from a chosen local
   port), and reads up to 1472 bytes with Data More (the driver already
   follows Data More blocks).
