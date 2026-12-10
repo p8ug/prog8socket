@@ -706,8 +706,16 @@ earlier note here that the status says "data waiting" for hundreds of
 empty reads was wrong: the run length counts the X16 waiting, the
 status is that of its last read.
 
-Still open (firmware): after a long day of soaks on the first
-diagnostic image the board slowed down (cycles 98 -> 300+ ms, "source
-recv: timed out"), stalled and dropped off the network until power
-cycled.  Not seen since.
+The slow runs (cycles 98 -> 300+ ms, "source recv: timed out", and a
+new image that ran 5-17 times slower than the one before it) were the
+WiFi: the firmware joined the first access point it saw with the SSID,
+and with several access points that was a weak one now and then (about
+3 boots in 16), depending on the boot timing; a reassociation could
+pick a weak one mid-run.  The firmware now scans, and joins the
+strongest; 13 boots in a row were all fast.  The one stall (the board
+dropped off the network until power cycled) has not been seen since.
+
+Firmware with all fixes and enhancements, joining the strongest access
+point (2026-12-10): nettest 34 pass, 2 skip (492 KB/s down, 393 KB/s
+up); soak 7303 cycles in 10 minutes, no failures, 88 ms/cycle.
 
