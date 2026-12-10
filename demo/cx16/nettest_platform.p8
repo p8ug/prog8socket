@@ -10,7 +10,9 @@ nettest_platform {
     const bool FILE_LOG = true
     str FILE_NAME = "socket.txt"
 
-    ; true for the old Calypso firmware: it crashes when a name lookup
-    ; fails (a NULL ip in net_dns_found_cb), and the X16 waits for ever
+    ; The old Calypso firmware crashes when a name lookup fails (a NULL ip
+    ; in net_dns_found_cb), and the X16 waits for ever.  The driver looks
+    ; up no names there (the test then skips); true only for a build with
+    ; socket.allow_names_old_fw set
     const bool SKIP_BAD_HOST = false
 }

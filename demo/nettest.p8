@@ -733,6 +733,11 @@ main {
         det(" jif")
         if socket.errno == socket.EHOSTUNREACH
             return PASS
+        if socket.errno == socket.EOPNOTSUPP {
+            ; e.g. the Calypso's old firmware, which crashes on a failed lookup
+            det(": the driver does not look up names here")
+            return SKIP
+        }
         return FAIL
     }
 

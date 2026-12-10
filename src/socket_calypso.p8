@@ -10,7 +10,12 @@
 ; source in x16-esp-fw (main/net.c), which decides most of the behavior.
 ; docs/calypso.md lists the firmware bugs found and their fixes.  init()
 ; tells the fixed firmware from the old one by its net.bin (see
-; socket_calypso_hw.fixed()); the old one gets the workarounds.
+; socket_calypso_hw.fixed()); the old one gets the workarounds.  The
+; fixed firmware comes in two: with the bug fixes only, and with the
+; enhancements as well (half-close, UDP send, open and send result
+; codes); init() tells them apart with a probe (probe_full()).  With the
+; bug fixes only, the old firmware's send(), no UDP and no half-close
+; apply (see below).
 ;
 ; Calypso specifics:
 ;   - net.bin has 4 sockets (0-3) chosen by the caller; connect() takes a
@@ -23,12 +28,14 @@
 ;     0.0.0.0 and port 0).  bind(fd, 0) and no bind take a port of ours,
 ;     as the firmware does not say which one it picked
 ;
-; Old firmware only (fixed() false):
+; Old firmware, and firmware with the bug fixes only (full_fw false):
 ;   - TCP only: SOCK_DGRAM connect() fails with EOPNOTSUPP
-;   - recv() reads at most 255 bytes per call: net.bin's receive loop
-;     copies 255 bytes per 256 byte page (ldx #$ff)
 ;   - no send after the peer's FIN; the firmware drops such sends but
 ;     reports them sent: send() asks for the connected bit first
+;
+; Old firmware only (fixed() false):
+;   - recv() reads at most 255 bytes per call: net.bin's receive loop
+;     copies 255 bytes per 256 byte page (ldx #$ff)
 ;   - a host name that does not resolve crashes the board's firmware
 ;   - a full send buffer drops data but reports it as sent
 ;   - a closed connection's callbacks stay on its slot (hence the round
@@ -49,6 +56,9 @@ socket {
     uword max_read = 255
     ; the firmware is the fixed one (see the header)
     bool fixed_fw
+    ; ... with the enhancements: half-close, UDP send, open and send
+    ; result codes
+    bool full_fw
     const ubyte HW_SOCKETS = 4
     ; connections that can be open at once (the portable name)
     const ubyte MAX_CONNECTIONS = HW_SOCKETS
@@ -56,6 +66,12 @@ socket {
     ; read the status with net_poll_safe (the board's handshake around the
     ; read) instead of net_poll plus a jiffy's pause after net.bin calls
     const bool SAFE_POLL = true
+
+    ; Look up host names with the old firmware, which crashes the board
+    ; when a lookup fails (a typo, a name that does not exist, no answer
+    ; from the DNS server).  Off: connect() takes only dotted ip
+    ; addresses there and fails with EOPNOTSUPP for a name.
+    bool allow_names_old_fw = false
 
     ; jiffies connect() waits for the connection
     uword connect_timeout = 10 * 60
@@ -67,13 +83,36 @@ socket {
         }
         fixed_fw = socket_calypso_hw.fixed()
         max_read = if fixed_fw MAX_RECV else 255
+        full_fw = fixed_fw and probe_full()
         errno = EOK
         return true
     }
 
+    ; The firmware with the enhancements fails net_open at once for a
+    ; TCP connection to address 0 (res 1); the one with the bug fixes
+    ; only takes it (res 0) and frees it on net_close.  Not on the old
+    ; firmware.  Uses slot 0: call it before any connect().
+    sub probe_full() -> bool {
+        ubyte i
+        for i in 0 to 15
+            socket_calypso_hw.open.ip[i] = 0
+        socket_calypso_hw.open.ip_ty = socket_calypso_hw.IP_V4
+        socket_calypso_hw.open.socket_arg0 = lsb(9)
+        socket_calypso_hw.open.socket_arg1 = msb(9)
+        socket_calypso_hw.open.socket = 0
+        socket_calypso_hw.open.socket_ty = socket_calypso_hw.SOCK_TCP
+        socket_calypso_hw.net_open()
+        bool full = socket_calypso_hw.open.res != 0
+        socket_calypso_hw.close.socket = 0
+        socket_calypso_hw.net_close()
+        return full
+    }
+
     sub driver_info() -> uword {
-        if fixed_fw
+        if full_fw
             return iso:"calypso net.bin"
+        if fixed_fw
+            return iso:"calypso net.bin (bug fixes only)"
         return iso:"calypso net.bin (old firmware)"
     }
 
@@ -223,7 +262,7 @@ socket {
             errno = EISCONN
             return false
         }
-        if sock_type[fd] != SOCK_DGRAM or not fixed_fw {
+        if sock_type[fd] != SOCK_DGRAM or not full_fw {
             errno = EOPNOTSUPP
             return false
         }
@@ -243,9 +282,25 @@ socket {
     ; the next local port bind(fd, 0) takes (49152-65535)
     uword next_lport
 
-    ; Ask net.bin for the address of host (name or dotted ip).  Leaves it
-    ; in zero page, where open() takes it.
+    ; The address of host (name or dotted ip) in zero page, where open()
+    ; takes it.  A dotted ip is not looked up.  Sets errno when it fails.
     sub resolve(uword host) -> bool {
+        if parse_ipv4(host) {
+            ; net.bin's address: 16 bytes (IPv4: its 4 bytes first), type.
+            ; No library calls: they may use cx16.r0-r2, under the address
+            ubyte i
+            for i in 0 to 15
+                socket_calypso_hw.gethostbyname.ip[i] = 0
+            for i in 0 to 3
+                socket_calypso_hw.gethostbyname.ip[i] = ipv4[i]
+            socket_calypso_hw.gethostbyname.ip_ty = socket_calypso_hw.IP_V4
+            return true
+        }
+        if not fixed_fw and not allow_names_old_fw {
+            errno = EOPNOTSUPP
+            return false
+        }
+        errno = EHOSTUNREACH
         ; the parameters are in zero page over cx16.r1-r10: work out
         ; everything first, so no call can change them before net.bin's
         uword host_len = strings.length(host)
@@ -257,6 +312,36 @@ socket {
         return not (socket_calypso_hw.gethostbyname.res == 1 and socket_calypso_hw.gethostbyname.ip_ty == 0)
     }
 
+    ; a dotted IPv4 address ("192.168.1.10") into ipv4
+    ubyte[4] ipv4
+    sub parse_ipv4(uword s) -> bool {
+        ubyte part = 0
+        uword value = 0
+        ubyte digits = 0
+        repeat {
+            ubyte c = @(s)
+            s++
+            ; digits and the dot are the same in PETSCII and ISO
+            if c >= $30 and c <= $39 {
+                value = value * 10 + c - $30
+                digits++
+                if digits > 3 or value > 255
+                    return false
+            } else {
+                if digits == 0
+                    return false
+                ipv4[part] = lsb(value)
+                part++
+                if c == 0
+                    return part == 4
+                if c != $2e or part == 4
+                    return false
+                value = 0
+                digits = 0
+            }
+        }
+    }
+
     sub connect(ubyte fd, uword host, uword port) -> bool {
         if not valid_fd(fd)
             return false
@@ -265,7 +350,7 @@ socket {
             return false
         }
         bool udp = sock_type[fd] == SOCK_DGRAM
-        if udp and not fixed_fw {
+        if udp and not full_fw {
             errno = EOPNOTSUPP
             return false
         }
@@ -277,10 +362,8 @@ socket {
         if udp
             return connect_udp(fd, hw, host, port)
 
-        if not resolve(host) {
-            errno = EHOSTUNREACH
+        if not resolve(host)
             return false
-        }
         socket_calypso_hw.open.ip_ty = socket_calypso_hw.IP_V4
         socket_calypso_hw.open.socket_arg0 = lsb(port)
         socket_calypso_hw.open.socket_arg1 = msb(port)
@@ -340,10 +423,8 @@ socket {
                 peer_addr[base + i] = 0
             peer_addr[base + ADDR_SZ - 1] = socket_calypso_hw.IP_V4
         } else {
-            if not resolve(host) {
-                errno = EHOSTUNREACH
+            if not resolve(host)
                 return false
-            }
             for i in 0 to ADDR_SZ - 1
                 peer_addr[base + i] = @(&socket_calypso_hw.gethostbyname.ip + i)
         }
@@ -401,7 +482,7 @@ socket {
         }
         ubyte hw = sock_handle[fd]
         ubyte st
-        if not fixed_fw {
+        if not full_fw {
             ; The old firmware drops a send on a socket that is no longer
             ; connected (also after the peer's FIN) but reports it as
             ; sent: ask first.
@@ -415,7 +496,7 @@ socket {
         socket_calypso_hw.net_send()
         ; the fixed firmware: 1 when nothing can be sent (not connected);
         ; 0 sent (send buffer full) is "try again"
-        if fixed_fw and socket_calypso_hw.send.res != 0
+        if full_fw and socket_calypso_hw.send.res != 0
             return send_failed(hw, hw_status(hw))
         errno = EOK
         return socket_calypso_hw.send.sent_sz

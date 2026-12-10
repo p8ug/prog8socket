@@ -53,14 +53,19 @@ about 280 bytes.  Do not use tape I/O with it on.
 ## Calypso: Commander X16
 
 For the Calypso board, through its `net.bin` driver, which `init()` loads
-into RAM bank memory at `$A000` (`//:net.bin` on the SD card).  Source of
+into RAM bank memory at `$A000` (`//:net.bin`: the firmware serves the
+copy built into it, not a file on the SD card, so `net.bin` always
+matches the flashed firmware).  Source of
 `net.bin`: <https://codeberg.org/smrobtzz/x16-esp-fw>.
 
 - Tested on an X16 (2026-12-09).  The upstream firmware has bugs; with
   the fixed firmware nettest passes everything the board supports (34
   pass, 2 skip).  See [Calypso firmware](calypso.md).
 - `init()` tells the fixed firmware by its `net.bin` and uses what it
-  has; `driver_info()` says "(old firmware)" otherwise.
+  has; `driver_info()` says "(old firmware)" otherwise.  The firmware
+  with the bug fixes only (no enhancements) has the same `net.bin`:
+  `init()` tells it by a probe, and `driver_info()` says "(bug fixes
+  only)": no UDP and no half-close there.
 - Status polls wait for the board's SPI handshake around the read
   (`socket.SAFE_POLL`, on by default): `net_poll` alone can read wrong
   bytes right after another `net.bin` call.  Off, `connect()` and
@@ -73,8 +78,13 @@ into RAM bank memory at `$A000` (`//:net.bin` on the SD card).  Source of
   port 0: any).  A datagram costs a copy through the driver's 1491 byte
   buffer, which adds the firmware's address header.
 - A send after the peer closed its side works (half-close).
-- With the old firmware: **a host name that does not resolve crashes the
-  board**, long uploads can lose data, TCP only (`SOCK_DGRAM` fails with
+- A dotted ip address (`"192.168.1.10"`) is not looked up, on any
+  firmware.
+- With the old firmware a host name that does not resolve **crashes the
+  board**, so `connect()` takes only dotted ip addresses there and fails
+  with `EOPNOTSUPP` for a name, unless the program sets
+  `socket.allow_names_old_fw = true` (its names must resolve).  Also
+  with the old firmware: long uploads can lose data, TCP only (`SOCK_DGRAM` fails with
   `EOPNOTSUPP`), `recv()` moves at most 255 bytes, and a send after the
   peer closed its side fails with `ENOTCONN`.
 - No `listen()` / `accept()`, no `local_ip()`.

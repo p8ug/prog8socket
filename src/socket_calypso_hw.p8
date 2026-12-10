@@ -217,8 +217,12 @@ _handshake
 
     ; The net.bin that comes with the fixed firmware copies 256 bytes per
     ; page in net_recv (ldx #0 at $a376; the old one has ldx #$ff, 255
-    ; bytes).  It is the sign of the fixed firmware: half-close, UDP send,
-    ; the DNS result.
+    ; bytes).  The firmware serves //:net.bin from its own image (not the
+    ; SD card), so this tells about the flashed firmware.  It is the sign
+    ; of the fixed firmware: reads above 255
+    ; bytes, the DNS result.  The firmware with only the bug fixes has the
+    ; same net.bin: socket.init() tells the one with half-close, UDP send
+    ; and the send result by a probe (see socket.probe_full()).
     const uword FIXED_SIGN = $a376
     sub fixed() -> bool {
         return @(FIXED_SIGN) == $a2 and @(FIXED_SIGN + 1) == 0

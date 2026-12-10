@@ -719,3 +719,25 @@ Firmware with all fixes and enhancements, joining the strongest access
 point (2026-12-10): nettest 34 pass, 2 skip (492 KB/s down, 393 KB/s
 up); soak 7303 cycles in 10 minutes, no failures, 88 ms/cycle.
 
+## Calypso: the bug fixes alone, and old firmware names (2026-12-10)
+
+The firmware fixes go upstream in two pull requests: the bug fixes
+(with joining the strongest access point, as a weak one cost speed and
+lost data), and the enhancements (half-close, UDP send, open and send
+result codes).  Both have the same net.bin, so
+init() tells them apart with a probe: a TCP net_open to address 0 fails
+at once only with the enhancements.  With the bug fixes only, the driver
+keeps the old firmware's send() and has no UDP and no half-close.
+
+The old firmware crashes on any failed name lookup, so the driver looks
+up no names there: a dotted ip address is filled in by the driver (on
+every firmware, no lookup), a name fails with EOPNOTSUPP unless the
+program sets socket.allow_names_old_fw.  net.bin cannot disagree with
+the flashed firmware: the firmware serves //:net.bin from its own image.
+
+| Firmware | nettest | 10 min soak |
+|---|---|---|
+| bug fixes only, weak access point | 23 pass, 13 skip (one stall-test failure, then clean) | 5450 cycles, 4 failures in the last 20 s (data not arriving) |
+| bug fixes + access point scan | 23 pass, 13 skip, 492 KB/s down | 7457 cycles, no failures, 80 ms/cycle |
+| driver forced to the old firmware paths | 22 pass, 14 skip (bad host refused at once) | - |
+

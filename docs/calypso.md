@@ -17,8 +17,27 @@ UDP datagram format in `doc/usage/Network API.md`.  The driver tells it
 from the old one by the patched byte of bug 7 in `net.bin` (`$a377` is 0)
 and only then uses the fixes; the workarounds below stay for the old
 firmware.  With it nettest passes 34, skips 2 (local ip, listen).
-Bug 8 (`net_poll`) is not fixed in `net.bin` yet; the driver has its
-own bracketed poll.
+Bug 8 (`net_poll`) is fixed in `net.bin` too; the driver keeps its own
+bracketed poll for the older `net.bin`.
+
+**Two patched firmwares (2026-12-10).** The fixes go upstream in two
+pull requests: the bug fixes (`net-bugfixes`, with joining the strongest
+access point) and the enhancements (`net-fixes`: half-close, UDP send,
+`net_open` failing at once, the `net_send` result, `net_open` closing a
+slot that is still open).  Both have the same `net.bin`, so `init()`
+asks: a TCP `net_open` to address 0 fails at once (`res` 1) only with the
+enhancements; the bug fixes alone take it, and `net_close` frees it.
+With the bug fixes only, the driver works as with the old firmware for
+`send()` (asks for the connected bit first), has no UDP and no
+half-close, and uses the rest (reads of 1472 bytes, the DNS result).
+`driver_info()` says "(bug fixes only)".  nettest: 23 pass, 13 skip (UDP,
+half-close, local ip, listen).
+
+**WiFi:** the firmware joined the first access point it saw with the
+SSID, now and then a weak one (about 3 boots in 16 with several access
+points), and every transfer was 5-17 times slower; it also lost data
+now and then (timeouts in the soak).  The bug fixes make it join the
+strongest.
 
 ## Bugs
 
@@ -38,8 +57,11 @@ copied uninitialized.
 dereferencing it, return an error from `net_gethostbyname()`, and handle
 every `dns_gethostbyname()` result.
 
-**Driver:** none possible; names must resolve.  nettest skips "bad host"
-on the X16 (`demo/cx16/nettest_platform.p8`).
+**Driver:** with the old firmware `connect()` looks up no names: a
+dotted ip address works (the driver fills in the address itself, on
+every firmware), a name fails with `EOPNOTSUPP`.  A program that knows
+its names resolve can set `socket.allow_names_old_fw`.  nettest skips
+"bad host" then.
 
 ### 2. The lookup's result code never reaches the X16
 
