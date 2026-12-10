@@ -18,4 +18,4 @@ Supported hardware:
 | Machine | Network hardware | Driver | State |
 |---------|------------------|--------|-------|
 | C64, C128 (C64 mode) | Commodore 64 Ultimate, Ultimate 64, Ultimate-II+ (UCI) | `socket_uci` | Tested on a C64 Ultimate |
-| Commander X16 | Calypso board (`net.bin`) | `socket_calypso` | Tested on an X16; needs the fixed firmware for UDP and long uploads |
+| Commander X16 | Calypso board (`net.bin`) | `socket_calypso` | Tested on an X16 with the upstream, bug-fix and full firmwares; UDP and half-close need the full one, long uploads a patched one |

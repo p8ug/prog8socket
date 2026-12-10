@@ -740,4 +740,6 @@ the flashed firmware: the firmware serves //:net.bin from its own image.
 | bug fixes only, weak access point | 23 pass, 13 skip (one stall-test failure, then clean) | 5450 cycles, 4 failures in the last 20 s (data not arriving) |
 | bug fixes + access point scan | 23 pass, 13 skip, 492 KB/s down | 7457 cycles, no failures, 80 ms/cycle |
 | driver forced to the old firmware paths | 22 pass, 14 skip (bad host refused at once) | - |
+| upstream (unmodified) | 18 pass, 4 fail (uploads, bug 3), 14 skip; no lock-up, bad host refused | - |
+| full (bug fixes + enhancements + scan), final | 34 pass, 2 skip, 393 KB/s down and up | 7413 cycles, no failures, 82 ms/cycle |
 

@@ -53,7 +53,7 @@ socket_calypso_hw {
     const byte SOCK_STAT_HAS_DATA  = 1
     const byte SOCK_STAT_CONNECTED = 2
     ; the peer closed its side (FIN): CONNECTED is clear, sending still
-    ; works until the socket is closed (fixed firmware only)
+    ; works until the socket is closed (full firmware only)
     const byte SOCK_STAT_PEER_CLOSED = 8
 
     ; the firmware's error in the top 3 bits of the status (main/include/net.h),
@@ -94,7 +94,7 @@ socket_calypso_hw {
         &ubyte socket_ty = $0016
         &ubyte socket_arg0 = $0017
         &ubyte socket_arg1 = $0018
-        ; 0 ok, 1 failed (fixed firmware: the status then shows SOCK_ERR_OTHER)
+        ; 0 ok, 1 failed (full firmware: the status then shows SOCK_ERR_OTHER)
         &ubyte res = $0004
     }
     extsub $a000 = net_open() clobbers(A, X, Y)
@@ -109,7 +109,7 @@ socket_calypso_hw {
         &uword buf_sz = $0005
         &uword buf = $0007
 
-        &ubyte res = $0004              ; fixed firmware: 1 when nothing can be sent
+        &ubyte res = $0004              ; full firmware: 1 when nothing can be sent
         &uword sent_sz = $0005
     }
     extsub $a006 = net_send() clobbers(A,X,Y)
@@ -207,7 +207,7 @@ _handshake
         &uword buf_sz = $0006
 
         ; the answer: the address (ip, ip_ty) where open() takes it, and with
-        ; fixed firmware the result: 0 resolved, 1 failed (the address and
+        ; patched firmware the result: 0 resolved, 1 failed (the address and
         ; its type are then zero).  Read it before setting open.socket.
         &ubyte[16] ip = $0004
         &ubyte ip_ty = $0014

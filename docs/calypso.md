@@ -11,33 +11,47 @@ reading that source.  Line references are to `main/net.c` and
 
 What the driver does about each is in `src/socket_calypso.p8`'s header.
 
-**Status (2026-12-09):** bugs 1-7 are fixed in a patched firmware (not
-yet upstream), which also adds UDP send and puts the result codes and the
-UDP datagram format in `doc/usage/Network API.md`.  The driver tells it
-from the old one by the patched byte of bug 7 in `net.bin` (`$a377` is 0)
-and only then uses the fixes; the workarounds below stay for the old
-firmware.  With it nettest passes 34, skips 2 (local ip, listen).
-Bug 8 (`net_poll`) is fixed in `net.bin` too; the driver keeps its own
-bracketed poll for the older `net.bin`.
+## Firmware versions
 
-**Two patched firmwares (2026-12-10).** The fixes go upstream in two
-pull requests: the bug fixes (`net-bugfixes`, with joining the strongest
-access point) and the enhancements (`net-fixes`: half-close, UDP send,
-`net_open` failing at once, the `net_send` result, `net_open` closing a
-slot that is still open).  Both have the same `net.bin`, so `init()`
-asks: a TCP `net_open` to address 0 fails at once (`res` 1) only with the
-enhancements; the bug fixes alone take it, and `net_close` frees it.
-With the bug fixes only, the driver works as with the old firmware for
-`send()` (asks for the connected bit first), has no UDP and no
-half-close, and uses the rest (reads of 1472 bytes, the DNS result).
-`driver_info()` says "(bug fixes only)".  nettest: 23 pass, 13 skip (UDP,
-half-close, local ip, listen).
+The driver works with three firmwares.  The fixes go upstream as two
+pull requests (2026-12-10): `net-bugfixes` and `net-fixes`, which is
+`net-bugfixes` plus enhancements.
 
-**WiFi:** the firmware joined the first access point it saw with the
-SSID, now and then a weak one (about 3 boots in 16 with several access
-points), and every transfer was 5-17 times slower; it also lost data
-now and then (timeouts in the soak).  The bug fixes make it join the
-strongest.
+| Firmware | What it has | `driver_info()` | nettest |
+|---|---|---|---|
+| Upstream (old) | bugs 1-8 | "calypso net.bin (old firmware)" | 18 pass, 4 fail (uploads, bug 3), 14 skip |
+| Bug fixes (`net-bugfixes`) | bugs 1-5, 7, 8 fixed; UDP receive fixed; joins the strongest access point | "calypso net.bin (bug fixes only)" | 23 pass, 13 skip |
+| Full (`net-fixes`) | the bug fixes, plus half-close (bug 6), UDP send, a `net_open` that fails at once and a `net_send` result code, `net_open` closing a slot still open; result codes and the UDP datagram format in `doc/usage/Network API.md` | "calypso net.bin" | 34 pass, 2 skip |
+
+The skips: local ip and listen everywhere; half-close and the ten UDP
+tests without the full firmware; bad host with the old firmware.
+
+How `init()` tells them apart:
+
+- The firmware serves `//:net.bin` from its own image (not the SD card),
+  so `net.bin` always belongs to the flashed firmware.  Its bug 7 fix
+  (`$a377` is 0) marks both patched firmwares.
+- Both patched firmwares have the same `net.bin`.  A TCP `net_open` to
+  address 0 fails at once (`res` 1) only with the full one; the bug
+  fixes alone take it, and `net_close` frees it.  The probe runs only on
+  a patched firmware.
+
+What the driver does with each:
+
+| | Old | Bug fixes | Full |
+|---|---|---|---|
+| Host names | refused (`EOPNOTSUPP`, bug 1), unless `socket.allow_names_old_fw` | looked up; unknown: `EHOSTUNREACH` | as bug fixes |
+| Dotted ip address | filled in, no lookup | as old | as old |
+| `recv()` per call | 255 bytes (bug 7) | 1472 bytes | 1472 bytes |
+| Long uploads | can lose data (bug 3) | whole | whole |
+| `send()` | asks for the connected bit first | as old | the firmware's result code |
+| After the peer's FIN | `send()` fails, `ENOTCONN` | as old | sends (half-close) |
+| UDP | `EOPNOTSUPP` | `EOPNOTSUPP` (no UDP send) | yes |
+
+**WiFi:** the upstream firmware joins the first access point it sees
+with the SSID, now and then a weak one (about 3 boots in 16 with several
+access points): every transfer was 5-17 times slower, and data was lost
+now and then (soak timeouts).  The bug fixes make it join the strongest.
 
 ## Bugs
 
@@ -103,9 +117,10 @@ case NET_SOCK_TCP: {
     return 0;
 ```
 
-**Driver:** none needed after the fix: `send()` returns `sent_sz`, and
-`send_all()` retries while `send()` returns 0.  Until then long uploads
-can lose data (nettest "bench up 32k" fails).
+**Driver:** none needed after the fix (both patched firmwares):
+`send()` returns `sent_sz`, and `send_all()` retries while `send()`
+returns 0.  With the old firmware long uploads can lose data (nettest
+"sink 8k", "bench up 32k" and the bidir tests fail).
 
 ### 4. A closed connection's callbacks stay on its slot
 
@@ -145,8 +160,9 @@ sending after the peer has closed its side.
 **Fix:** a separate status bit for "the peer closed", with sends still
 allowed until the connection is gone.
 
-**Driver:** `send()` asks for the connected bit first and fails with
-`ENOTCONN`; nettest's "half-close" skips, as on the Ultimate.
+**Driver:** fixed in the full firmware only.  Without it `send()` asks
+for the connected bit first and fails with `ENOTCONN`; nettest's
+"half-close" skips, as on the Ultimate.
 
 ### 7. net.bin reads 255 bytes per 256 byte page
 
@@ -157,7 +173,7 @@ pages: `ldx #$ff` gives 255 bytes, then `inc net.recv.buf + 1` moves on by
 **Fix:** `ldx #0` (256 bytes per pass).
 
 **Driver:** `recv()` moves at most 255 bytes with the old `net.bin`,
-`MAX_RECV` (1472) with the fixed one.
+`MAX_RECV` (1472) with either patched one.
 
 ### 8. net_poll reads without the handshake
 
@@ -200,25 +216,26 @@ says "try again" and the next call gets the data.
   error bits are the top three of the status and are cleared only by the
   next open.  `SOCK_ERR_ABRT` is 0, so an aborted connection shows only as
   not connected.
-- UDP (`NET_SOCK_UDP`, type 4): the old firmware receives, but
-  `net_send()` has no case for it.  The fixed firmware sends too; every
+- UDP (`NET_SOCK_UDP`, type 4): the old firmware and the bug fixes
+  receive, but `net_send()` has no case for it.  The full firmware sends
+  too; every
   datagram starts with a 19 byte header (the other side's address, its
   type, its port), and `net_open` binds the local port in arg0/arg1
   without saying which one it took for 0.
 - DNS goes to 1.1.1.1, set in `net_init()`.
 
-## nettest on the X16 (2026-12-09)
+## nettest on the X16 (2026-12-09, 2026-12-10)
 
-With the fixed firmware: 34 pass, 0 fail, 2 skip (local ip, listen).
+With the full firmware: 34 pass, 0 fail, 2 skip (local ip, listen).
+10 minute soaks: no failures with either patched firmware on a strong
+access point (full 7303 and 7413 cycles, bug fixes 7457).
 "bad host" fails at once with `EHOSTUNREACH`, "half-close" sends 500
 bytes after the server's FIN, all ten UDP tests pass, "bench up 32k"
 arrives whole.
 
-Before, with the old firmware:
-
-With the driver's changes, nettest runs to the end: 21 pass, 1 fail
-("bench up 32k", bug 3), 14 skip (local ip, half-close, bad host, listen
-and the ten UDP tests).  Its file log (`socket.txt`, `caly download
+With the old firmware nettest runs to the end: 18 pass, 4 fail (the
+uploads, bug 3), 14 skip (local ip, half-close, bad host, listen and the
+ten UDP tests); the board does not lock up.  Its file log (`socket.txt`, `caly download
 socket.txt`) has each test's name before it runs, every connect and
 close, and the four slots' status after each test (`hw 0:2/0 ...`:
 slot, status bits, our fd).

@@ -307,7 +307,7 @@ socket {
         socket_calypso_hw.gethostbyname.buf = host
         socket_calypso_hw.gethostbyname.buf_sz = host_len
         socket_calypso_hw.net_gethostbyname()
-        ; fixed firmware: 1 and no address type when it did not resolve
+        ; patched firmware: 1 and no address type when it did not resolve
         ; (the old one leaves junk in res, but always sets the type)
         return not (socket_calypso_hw.gethostbyname.res == 1 and socket_calypso_hw.gethostbyname.ip_ty == 0)
     }
@@ -494,7 +494,7 @@ socket {
         socket_calypso_hw.send.buf_sz = size
         socket_calypso_hw.send.buf = buf
         socket_calypso_hw.net_send()
-        ; the fixed firmware: 1 when nothing can be sent (not connected);
+        ; the full firmware: 1 when nothing can be sent (not connected);
         ; 0 sent (send buffer full) is "try again"
         if full_fw and socket_calypso_hw.send.res != 0
             return send_failed(hw, hw_status(hw))

@@ -58,35 +58,40 @@ copy built into it, not a file on the SD card, so `net.bin` always
 matches the flashed firmware).  Source of
 `net.bin`: <https://codeberg.org/smrobtzz/x16-esp-fw>.
 
-- Tested on an X16 (2026-12-09).  The upstream firmware has bugs; with
-  the fixed firmware nettest passes everything the board supports (34
-  pass, 2 skip).  See [Calypso firmware](calypso.md).
-- `init()` tells the fixed firmware by its `net.bin` and uses what it
-  has; `driver_info()` says "(old firmware)" otherwise.  The firmware
-  with the bug fixes only (no enhancements) has the same `net.bin`:
-  `init()` tells it by a probe, and `driver_info()` says "(bug fixes
-  only)": no UDP and no half-close there.
+- Tested on an X16 (2026-12-09, 2026-12-10) with three firmwares; the
+  upstream one has bugs.  `init()` tells them apart (see [Calypso
+  firmware](calypso.md#firmware-versions)):
+
+  | Firmware | `driver_info()` | UDP | half-close | names | `recv()` | nettest |
+  |---|---|---|---|---|---|---|
+  | upstream | "calypso net.bin (old firmware)" | no | no | dotted ip only | 255 bytes | 18 pass, 4 fail (uploads), 14 skip |
+  | bug fixes | "calypso net.bin (bug fixes only)" | no | no | yes | 1472 bytes | 23 pass, 13 skip |
+  | full | "calypso net.bin" | yes | yes | yes | 1472 bytes | 34 pass, 2 skip |
+
 - Status polls wait for the board's SPI handshake around the read
   (`socket.SAFE_POLL`, on by default): `net_poll` alone can read wrong
   bytes right after another `net.bin` call.  Off, `connect()` and
   `recv()` pause a jiffy instead.  See [Calypso firmware](calypso.md).
-- 4 hardware sockets (`MAX_CONNECTIONS`), TCP and UDP.
-- `MAX_SEND` 1024 bytes, `MAX_RECV` 1472 bytes.
+- 4 hardware sockets (`MAX_CONNECTIONS`), TCP, and UDP with the full
+  firmware (`SOCK_DGRAM` fails with `EOPNOTSUPP` otherwise).
+- `MAX_SEND` 1024 bytes, `MAX_RECV` 1472 bytes (`recv()` moves at most
+  255 with the upstream firmware).
 - UDP: `bind(fd, 0)` and no `bind()` take a local port (49152-65535),
   as the firmware does not say which one it picked; `recv()` keeps only
   datagrams from the address and port given to `connect()` (`0.0.0.0` and
   port 0: any).  A datagram costs a copy through the driver's 1491 byte
   buffer, which adds the firmware's address header.
-- A send after the peer closed its side works (half-close).
+- A send after the peer closed its side works with the full firmware
+  (half-close); otherwise it fails with `ENOTCONN`.
 - A dotted ip address (`"192.168.1.10"`) is not looked up, on any
   firmware.
 - With the old firmware a host name that does not resolve **crashes the
   board**, so `connect()` takes only dotted ip addresses there and fails
   with `EOPNOTSUPP` for a name, unless the program sets
-  `socket.allow_names_old_fw = true` (its names must resolve).  Also
-  with the old firmware: long uploads can lose data, TCP only (`SOCK_DGRAM` fails with
-  `EOPNOTSUPP`), `recv()` moves at most 255 bytes, and a send after the
-  peer closed its side fails with `ENOTCONN`.
+  `socket.allow_names_old_fw = true` (its names must resolve).  Long
+  uploads can lose data there too.
+- The upstream firmware may join a weak WiFi access point (5-17 times
+  slower, some data lost); the bug fixes make it join the strongest.
 - No `listen()` / `accept()`, no `local_ip()`.
 - `connect()` waits up to `socket.connect_timeout` (10 s).
 

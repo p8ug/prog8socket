@@ -7,7 +7,7 @@ waiting and line reading helpers, with one API for every network device.
 | Machine | Network hardware | State |
 |---------|------------------|-------|
 | C64, C128 | Commodore 64 Ultimate, Ultimate 64, Ultimate-II+ | Tested on a C64 Ultimate |
-| Commander X16 | Calypso board | Builds; not tested on hardware |
+| Commander X16 | Calypso board | Tested on an X16; the patched firmware is recommended (see [Calypso firmware](docs/calypso.md)) |
 
 ```prog8
 %import socket_platform
