@@ -17,6 +17,12 @@ socket_calypso_hw {
     const byte SOCK_TCP    = 1
     const byte SOCK_DBG    = 2
     const byte SOCK_SERIAL = 3
+    const byte SOCK_UDP    = 4
+
+    ; a UDP datagram, sent or received, starts with this header: the other
+    ; side's address (16 bytes, then its type: IP_V4), then its port (low
+    ; byte first)
+    const ubyte UDP_HDR_SZ = 19
 
     const byte SER_ARG0_BAUD_9600    = (0 << 0)
     const byte SER_ARG0_BAUD_19200   = (1 << 0)
@@ -46,6 +52,9 @@ socket_calypso_hw {
 
     const byte SOCK_STAT_HAS_DATA  = 1
     const byte SOCK_STAT_CONNECTED = 2
+    ; the peer closed its side (FIN): CONNECTED is clear, sending still
+    ; works until the socket is closed (fixed firmware only)
+    const byte SOCK_STAT_PEER_CLOSED = 8
 
     ; the firmware's error in the top 3 bits of the status (main/include/net.h),
     ; set by lwIP's tcp_err and cleared only by the next open.  ABRT is 0, so
@@ -85,7 +94,7 @@ socket_calypso_hw {
         &ubyte socket_ty = $0016
         &ubyte socket_arg0 = $0017
         &ubyte socket_arg1 = $0018
-        ; is this valid? (result code after open?) not in api.asm
+        ; 0 ok, 1 failed (fixed firmware: the status then shows SOCK_ERR_OTHER)
         &ubyte res = $0004
     }
     extsub $a000 = net_open() clobbers(A, X, Y)
@@ -100,7 +109,7 @@ socket_calypso_hw {
         &uword buf_sz = $0005
         &uword buf = $0007
 
-        &ubyte res = $0004
+        &ubyte res = $0004              ; fixed firmware: 1 when nothing can be sent
         &uword sent_sz = $0005
     }
     extsub $a006 = net_send() clobbers(A,X,Y)
@@ -111,7 +120,7 @@ socket_calypso_hw {
         &uword buf = $0007
 
         &ubyte res = $0004
-        &ubyte recv_sz = $0005
+        &uword recv_sz = $0005
     }
     extsub $a009 = net_recv() clobbers(A,X,Y)
 
@@ -123,8 +132,24 @@ socket_calypso_hw {
     sub gethostbyname() {
         &uword buf = $0004
         &uword buf_sz = $0006
+
+        ; the answer: the address (ip, ip_ty) where open() takes it, and with
+        ; fixed firmware the result: 0 resolved, 1 failed (the address and
+        ; its type are then zero).  Read it before setting open.socket.
+        &ubyte[16] ip = $0004
+        &ubyte ip_ty = $0014
+        &ubyte res = $0015
     }
     extsub $a00f = net_gethostbyname() clobbers(A,X,Y)
+
+    ; The net.bin that comes with the fixed firmware copies 256 bytes per
+    ; page in net_recv (ldx #0 at $a376; the old one has ldx #$ff, 255
+    ; bytes).  It is the sign of the fixed firmware: half-close, UDP send,
+    ; the DNS result.
+    const uword FIXED_SIGN = $a376
+    sub fixed() -> bool {
+        return @(FIXED_SIGN) == $a2 and @(FIXED_SIGN + 1) == 0
+    }
 
     ; use socket_loader.loadbank() to load into $A000
     sub load() -> bool {

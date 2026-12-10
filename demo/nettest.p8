@@ -1120,7 +1120,10 @@ main {
 
     ; send and receive at the same time through the echo service
     sub t_bidir(uword total) -> ubyte {
-        const uword WINDOW = 1024       ; bytes in flight at most
+        ; bytes in flight at most.  Each window costs a round trip, so a
+        ; small one measures latency (X16 Calypso: 1 KB gave 39 KB/s, 2 KB
+        ; 76 KB/s, 4 KB and up about 95 KB/s)
+        const uword WINDOW = 4096
         ubyte fd = open_ok("echo")
         if fd == socket.INVALID_SOCKET
             return FAIL

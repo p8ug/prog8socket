@@ -54,8 +54,11 @@ PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpc
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
 LIBSRCS	+= src/socket_features.p8
-SRCSC64	= $(LIBSRCS) src/socket_uci.p8 src/socket_uci_hw.p8 src/c64/socket_platform.p8 demo/c64/nk_platform.p8 demo/c64/clock_platform.p8 $(CONFIG)
-SRCSCX16= $(LIBSRCS) src/socket_calypso.p8 src/socket_calypso_hw.p8 src/cx16/socket_platform.p8 demo/cx16/nk_platform.p8 demo/cx16/clock_platform.p8 $(CONFIG)
+# every program depends on all library and demo sources, and on the
+# target's platform files, so a change to any of them rebuilds it
+COMMONSRCS = $(wildcard src/*.p8 demo/*.p8)
+SRCSC64	= $(COMMONSRCS) $(wildcard src/c64/*.p8 demo/c64/*.p8) $(CONFIG)
+SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
 
 .PHONY: all build check nettest run-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 

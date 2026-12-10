@@ -639,3 +639,61 @@ after each test) that survives a hang; multi and max sockets use the
 connections the hardware has left; the UDP tests and local ip skip
 without them; bad host skips on the X16.  Result: 21 pass, 1 fail (bench
 up 32k: the dropped sends), 14 skip.
+
+## Calypso with the fixed firmware (2026-12-09)
+
+The firmware fixes for all seven bugs (docs/calypso.md), plus UDP send,
+are on the board.  The driver tells the fixed firmware by its net.bin
+(the recv loop's `ldx #0` at $a376) and then: fails a lookup that did
+not resolve at once (EHOSTUNREACH, result at $15), checks net_open's and
+net_send's result codes, sends after the peer's FIN (half-close), reads
+up to MAX_RECV 1472 bytes (recv_sz is a word), and has UDP (bind, a
+local port of its own for 0, the 19 byte address header added on send
+and checked on receive, EMSGSIZE when cut off).  The old firmware keeps
+the workarounds.
+
+Makefile: every program depends on all of src/*.p8 and demo/*.p8 and on
+its target's platform directories (a change to
+demo/cx16/nettest_platform.p8 did not rebuild nettest).  "bad host" runs
+on the X16 again.
+
+nettest on the X16: 34 pass, 0 fail, 2 skip (local ip, listen).
+
+bidir got slower with the bigger reads (bidir 8k 98 -> 39 KB/s): t_bidir
+kept at most 1 KB in flight, and one 1472 byte recv() took the whole
+window, so the X16 and the network took turns.  The window is a round
+trip each, so it measured latency.  Window 1 KB: 39 / 56 KB/s (bidir 8k /
+bench bidir 16k), 2 KB: 76 / 98, 4 KB: 98 / 94, 8 KB: 89 / 98.  The
+window is now 4 KB.
+
+## Calypso soak (2026-12-09)
+
+Short and 30 minute soaks (demo/soak.p8) on the X16 with the fixed
+firmware found two driver races, both fixed:
+
+- recv(): when net_recv gave nothing, the poll after it could already
+  show the peer's FIN (data and FIN arrived in between): EOF with data
+  still queued ("source size", and "connection reset").  Now a status
+  with HAS_DATA means "try again".
+- A poll right after another net.bin call can read wrong bytes: right
+  after net_open it showed "connected" for a socket still in SYN_SENT
+  (the firmware's diagnostic log and a packet capture proved it: the
+  driver sent at once, net_send refused, the close freed the
+  connecting pcb and lwIP answered the SYN-ACK with an RST).  About 1 in
+  1200-3600 connects.  connect() now waits a jiffy before its first
+  poll, and recv() polls again a jiffy later before it ends a
+  connection.  Polling twice back to back instead made the board lose
+  data (A/B tested): fewer polls near a command, not more.
+
+Instrumentation in driver_stats() (the soak's HW line): the status at
+the last connection end, the longest run of empty reads (slot, status,
+net_recv res), how often the status said data was waiting while
+net_recv gave none, and the last failure with the connect() before it.
+
+Result on a freshly powered board: 9418 cycles in 10 minutes, no
+failures, 67 ms/cycle.  Still open (firmware): the status can say "data
+waiting" for hundreds of empty net_recv calls (2553 times in that run,
+469 in a row at most); after a long day of soaks the board slowed down
+(cycles 98 -> 300+ ms, "source recv: timed out"), stalled and dropped
+off the network until power cycled.
+

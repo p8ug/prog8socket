@@ -56,17 +56,23 @@ For the Calypso board, through its `net.bin` driver, which `init()` loads
 into RAM bank memory at `$A000` (`//:net.bin` on the SD card).  Source of
 `net.bin`: <https://codeberg.org/smrobtzz/x16-esp-fw>.
 
-- Tested on an X16 (2026-12-09): nettest passes but for long uploads.
-  The board's firmware has bugs the driver works around where it can;
-  see [Calypso firmware](calypso.md).
-- **A host name that does not resolve crashes the board** (it needs a
-  power cycle).  Give addresses, or names that resolve.
-- **Long uploads can lose data:** the firmware drops a send when its 5.7 KB
-  send buffer is full, and reports it as sent.
-- 4 hardware sockets (`MAX_CONNECTIONS`), TCP only (`SOCK_DGRAM` fails
-  with `EOPNOTSUPP`).
-- A send after the peer closed its side fails with `ENOTCONN`.
-- `MAX_SEND` 1024 bytes, `MAX_RECV` 255 bytes.
+- Tested on an X16 (2026-12-09).  The upstream firmware has bugs; with
+  the fixed firmware nettest passes everything the board supports (34
+  pass, 2 skip).  See [Calypso firmware](calypso.md).
+- `init()` tells the fixed firmware by its `net.bin` and uses what it
+  has; `driver_info()` says "(old firmware)" otherwise.
+- 4 hardware sockets (`MAX_CONNECTIONS`), TCP and UDP.
+- `MAX_SEND` 1024 bytes, `MAX_RECV` 1472 bytes.
+- UDP: `bind(fd, 0)` and no `bind()` take a local port (49152-65535),
+  as the firmware does not say which one it picked; `recv()` keeps only
+  datagrams from the address and port given to `connect()` (`0.0.0.0` and
+  port 0: any).  A datagram costs a copy through the driver's 1491 byte
+  buffer, which adds the firmware's address header.
+- A send after the peer closed its side works (half-close).
+- With the old firmware: **a host name that does not resolve crashes the
+  board**, long uploads can lose data, TCP only (`SOCK_DGRAM` fails with
+  `EOPNOTSUPP`), `recv()` moves at most 255 bytes, and a send after the
+  peer closed its side fails with `ENOTCONN`.
 - No `listen()` / `accept()`, no `local_ip()`.
 - `connect()` waits up to `socket.connect_timeout` (10 s).
 

@@ -45,7 +45,7 @@ main {
     uword rxbuf = memory("rxbuf", socket.MAX_RECV, 256)
     uword txbuf = memory("txbuf", 256, 256)
     str line = "?" * 100
-    str msg = "?" * 220
+    str msg = "?" * 255
     str why = "?" * 40                      ; what the last failure was (ascii)
     ubyte logfd
 

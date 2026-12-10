@@ -11,6 +11,13 @@ reading that source.  Line references are to `main/net.c` and
 
 What the driver does about each is in `src/socket_calypso.p8`'s header.
 
+**Status (2026-12-09):** all seven are fixed in a patched firmware (not
+yet upstream), which also adds UDP send and puts the result codes and the
+UDP datagram format in `doc/usage/Network API.md`.  The driver tells it
+from the old one by the patched byte of bug 7 in `net.bin` (`$a377` is 0)
+and only then uses the fixes; the workarounds below stay for the old
+firmware.  With it nettest passes 34, skips 2 (local ip, listen).
+
 ## Bugs
 
 ### 1. A host name that does not resolve crashes the board
@@ -125,7 +132,24 @@ pages: `ldx #$ff` gives 255 bytes, then `inc net.recv.buf + 1` moves on by
 
 **Fix:** `ldx #0` (256 bytes per pass).
 
-**Driver:** `MAX_RECV` is 255.
+**Driver:** `recv()` moves at most 255 bytes with the old `net.bin`,
+`MAX_RECV` (1472) with the fixed one.
+
+### Status polls right after a command
+
+`net_poll` reads the status bytes from the SPI shared registers without
+the handshake commands use.  A poll right after another net.bin call
+(while the board re-arms its SPI transfer) can read wrong bytes: right
+after `net_open` it read "connected" for a connection still in
+SYN_SENT.  More polls there made it worse (the board lost data).
+
+**Driver:** `connect()` waits a jiffy before its first poll; `recv()`
+asks again a jiffy later before it ends a connection on a "not
+connected" status.
+
+The status can also say data is waiting while `net_recv` returns
+nothing, for hundreds of calls in a row; `recv()` then keeps saying
+"try again" until the data comes.
 
 ## Limits (not bugs)
 
@@ -134,12 +158,21 @@ pages: `ldx #$ff` gives 255 bytes, then `inc net.recv.buf + 1` moves on by
   error bits are the top three of the status and are cleared only by the
   next open.  `SOCK_ERR_ABRT` is 0, so an aborted connection shows only as
   not connected.
-- UDP (`NET_SOCK_UDP`, type 4) receives, but `net_send()` has no case for
-  it, so there is no UDP send; net.bin's header has no constant for it.
-  The driver has no UDP.
+- UDP (`NET_SOCK_UDP`, type 4): the old firmware receives, but
+  `net_send()` has no case for it.  The fixed firmware sends too; every
+  datagram starts with a 19 byte header (the other side's address, its
+  type, its port), and `net_open` binds the local port in arg0/arg1
+  without saying which one it took for 0.
 - DNS goes to 1.1.1.1, set in `net_init()`.
 
 ## nettest on the X16 (2026-12-09)
+
+With the fixed firmware: 34 pass, 0 fail, 2 skip (local ip, listen).
+"bad host" fails at once with `EHOSTUNREACH`, "half-close" sends 500
+bytes after the server's FIN, all ten UDP tests pass, "bench up 32k"
+arrives whole.
+
+Before, with the old firmware:
 
 With the driver's changes, nettest runs to the end: 21 pass, 1 fail
 ("bench up 32k", bug 3), 14 skip (local ip, half-close, bad host, listen
