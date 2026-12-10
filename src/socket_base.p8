@@ -64,7 +64,9 @@
 ; without any progress before they give up with ETIMEDOUT.
 ;
 ; Drivers must define, in their 'socket' block:
-;   str driver_name, const uword MAX_SEND, const uword MAX_RECV and the
+;   str driver_name, const uword MAX_SEND, const uword MAX_RECV,
+;   const ubyte MAX_CONNECTIONS (connections the hardware can have open at
+;   once, at most MAX_SOCKETS) and the
 ;   subroutines init, bind, connect, send, recv, close, listen, accept,
 ;   local_ip, driver_info, driver_status and driver_stats.
 ;

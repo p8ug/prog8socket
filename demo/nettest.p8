@@ -16,6 +16,8 @@
 %import strings
 %import socket_platform
 %import nettest_config
+%import nettest_platform
+%import filelog
 
 main {
     const ubyte FAIL = 0
@@ -38,6 +40,7 @@ main {
     str testname = "?" * 24
     str detail   = "?" * 80
     str tmp      = "?" * 100
+    str fline    = "?" * 170        ; a line for the file log
 
     ; pattern state: byte k of a stream is k % 251
     ubyte gen_pat
@@ -48,6 +51,14 @@ main {
         txt.lowercase()
         detail[0] = 0
         txt.print("nettest: socket library tests\n")
+        if nettest_platform.FILE_LOG {
+            if filelog.start(nettest_platform.FILE_NAME) {
+                txt.print("log file: ")
+                txt.print(nettest_platform.FILE_NAME)
+                txt.nl()
+            } else
+                txt.print("no log file\n")
+        }
         txt.print("server: ")
         txt.print(cfg.server)
         txt.chrout(':')
@@ -76,42 +87,78 @@ main {
         }
         log_line("log nettest started, driver ")
 
-        run("info", t_info())
-        run("local ip", t_local_ip())
-        run("ping", t_ping())
-        run("echo small", t_echo_small())
-        run("echo sizes", t_echo_sizes())
-        run("source 8k", t_source(8192, true))
-        run("sink 8k", t_sink(8192))
-        run("peer close", t_eof())
-        run("half-close", t_halfclose())
-        run("no data", t_nodata())
-        run("refused", t_refused())
-        run("bad host", t_badhost())
-        run("bad fd", t_badfd())
-        run("multi 4", t_multi())
-        run("max sockets", t_maxsock())
-        run("reuse 20", t_reuse())
-        run("peer reset", t_reset())
-        run("stall mid-transfer", t_stall())
-        run("reset mid-download", t_reset_down())
-        run("reset mid-upload", t_reset_up())
-        run("long lines", t_longline())
-        run("udp echo", t_udp())
-        run("udp boundaries", t_udp_bounds())
-        run("udp truncation", t_udp_trunc())
-        run("udp 1472 whole", t_udp_whole())
-        run("udp wrong port", t_udp_wrongport())
-        run("udp closed port", t_udp_closed())
-        run("udp multi 3", t_udp_multi())
-        run("udp local port", t_udp_local())
-        run("udp burst", t_udp_burst(10))
-        run("udp flood", t_udp_burst(0))
-        run("bidir 8k", t_bidir(8192))
-        run("listen", t_listen())
-        run("bench down 32k", t_source(32768, false))
-        run("bench up 32k", t_sink(32768))
-        run("bench bidir 16k", t_bidir(16384))
+        begin("info")
+        run(t_info())
+        begin("local ip")
+        run(t_local_ip())
+        begin("ping")
+        run(t_ping())
+        begin("echo small")
+        run(t_echo_small())
+        begin("echo sizes")
+        run(t_echo_sizes())
+        begin("source 8k")
+        run(t_source(8192, true))
+        begin("sink 8k")
+        run(t_sink(8192))
+        begin("peer close")
+        run(t_eof())
+        begin("half-close")
+        run(t_halfclose())
+        begin("no data")
+        run(t_nodata())
+        begin("refused")
+        run(t_refused())
+        begin("bad host")
+        run(t_badhost())
+        begin("bad fd")
+        run(t_badfd())
+        begin("multi 4")
+        run(t_multi())
+        begin("max sockets")
+        run(t_maxsock())
+        begin("reuse 20")
+        run(t_reuse())
+        begin("peer reset")
+        run(t_reset())
+        begin("stall mid-transfer")
+        run(t_stall())
+        begin("reset mid-download")
+        run(t_reset_down())
+        begin("reset mid-upload")
+        run(t_reset_up())
+        begin("long lines")
+        run(t_longline())
+        begin("udp echo")
+        run(t_udp())
+        begin("udp boundaries")
+        run(t_udp_bounds())
+        begin("udp truncation")
+        run(t_udp_trunc())
+        begin("udp 1472 whole")
+        run(t_udp_whole())
+        begin("udp wrong port")
+        run(t_udp_wrongport())
+        begin("udp closed port")
+        run(t_udp_closed())
+        begin("udp multi 3")
+        run(t_udp_multi())
+        begin("udp local port")
+        run(t_udp_local())
+        begin("udp burst")
+        run(t_udp_burst(10))
+        begin("udp flood")
+        run(t_udp_burst(0))
+        begin("bidir 8k")
+        run(t_bidir(8192))
+        begin("listen")
+        run(t_listen())
+        begin("bench down 32k")
+        run(t_source(32768, false))
+        begin("bench up 32k")
+        run(t_sink(32768))
+        begin("bench bidir 16k")
+        run(t_bidir(16384))
 
         txt.print("\npassed ")
         txt.print_ub(passed)
@@ -144,7 +191,39 @@ main {
 
     ; Print and report a result.  The test itself has already run: it is
     ; the argument.  Tests explain themselves in 'detail'.
-    sub run(uword name, ubyte result) {
+    ; a test is about to run: its name to the file log (before it can hang)
+    sub begin(uword name) {
+        void strings.copy(name, testname)
+        if nettest_platform.FILE_LOG {
+            void strings.copy("start ", tmp)
+            void strings.append(tmp, testname)
+            file_line(tmp)
+        }
+    }
+
+    ; "<text> <value>" to the file log ($ffff: no value), for the steps
+    ; inside a test, so a hang shows where it was
+    str tline = "?" * 120
+    sub trace(uword text, uword value) {
+        if not nettest_platform.FILE_LOG
+            return
+        void strings.ncopy(text, tline, 100)
+        if value != $ffff {
+            void strings.append(tline, " ")
+            void strings.append(tline, conv.str_uw(value))
+        }
+        file_line(tline)
+    }
+
+    ; petscii text to the file log as ascii
+    sub file_line(uword text) {
+        void strings.ncopy(text, fline, len(fline) - 1)
+        socket.to_ascii(fline, fline)
+        void filelog.line(fline)
+    }
+
+    sub run(ubyte result) {
+        uword name = testname
         txt.print(name)
         txt.print(": ")
         when result {
@@ -176,12 +255,19 @@ main {
         }
         void strings.append(msg, detail)
         log_send()
+        if nettest_platform.FILE_LOG {
+            void strings.copy("stats ", tmp)
+            void strings.append(tmp, socket.driver_stats())
+            file_line(tmp)
+        }
         detail[0] = 0
         ; leave no socket open between tests (except the log connection)
         ubyte fd
         for fd in 0 to socket.MAX_SOCKETS - 1 {
-            if fd != logfd and socket.sock_state[fd] != socket.STATE_FREE
+            if fd != logfd and socket.sock_state[fd] != socket.STATE_FREE {
+                trace(" close fd", fd)
                 void socket.close(fd)
+            }
         }
     }
 
@@ -221,6 +307,8 @@ main {
 
     ; send msg (petscii) as a line on the log connection
     sub log_send() {
+        if nettest_platform.FILE_LOG
+            file_line(msg)
         if logfd == socket.INVALID_SOCKET
             return
         if not send_line(logfd, msg) {
@@ -251,6 +339,8 @@ main {
     ; line (ascii) is left in 'line'.  Returns the fd, or INVALID_SOCKET with
     ; the reason in the detail text.
     sub open_cmd(uword cmd) -> ubyte {
+        trace(" connect for", $ffff)
+        trace(cmd, $ffff)
         ubyte fd = socket.create(socket.SOCK_STREAM)
         if fd == socket.INVALID_SOCKET {
             det("create: ")
@@ -260,9 +350,12 @@ main {
         if not socket.connect(fd, cfg.server, cfg.port) {
             det("connect: ")
             det_errno()
+            trace(" connect failed, errno", socket.errno)
             void socket.close(fd)
             return socket.INVALID_SOCKET
         }
+        trace(" connected fd", fd)
+        trace(" hw", socket.sock_handle[fd])
         if not send_line(fd, cmd) {
             det("send: ")
             det_errno()
@@ -352,6 +445,8 @@ main {
         ubyte[4] ip
         if not socket.local_ip(&ip) {
             det_errno()
+            if socket.errno == socket.EOPNOTSUPP
+                return SKIP
             return FAIL
         }
         det(socket.inet_ntoa(&ip))
@@ -620,6 +715,10 @@ main {
     }
 
     sub t_badhost() -> ubyte {
+        if nettest_platform.SKIP_BAD_HOST {
+            det("a failed name lookup crashes this network hardware")
+            return SKIP
+        }
         ubyte fd = socket.create(socket.SOCK_STREAM)
         uword t0 = cbm.RDTIM16()
         bool ok = socket.connect(fd, "nosuchhost.invalid", 80)
@@ -670,20 +769,27 @@ main {
     ; four echo connections at once, data must not cross
     sub t_multi() -> ubyte {
         ubyte[4] fds
+        ; as many as the hardware has left (the log connection holds one), at most 4
+        ubyte count = min(len(fds), socket.MAX_CONNECTIONS - socket.used_count())
+        if count < 2 {
+            det("fewer than 2 connections free")
+            return SKIP
+        }
+        ubyte last = count - 1
         ubyte k
-        for k in 0 to 3 {
+        for k in 0 to last {
             fds[k] = open_ok("echo")
             if fds[k] == socket.INVALID_SOCKET
                 return FAIL
         }
         det("handles")
-        for k in 0 to 3 {
+        for k in 0 to last {
             det(" ")
             detn(socket.sock_handle[fds[k]])
         }
         ubyte j
-        for k in 0 to 2 {
-            for j in k + 1 to 3 {
+        for k in 0 to last - 1 {
+            for j in k + 1 to last {
                 if socket.sock_handle[fds[k]] == socket.sock_handle[fds[j]] {
                     det(" duplicate")
                     return FAIL
@@ -693,7 +799,7 @@ main {
         ubyte round
         for round in 0 to 2 {
             ; send to all first, then read all back
-            for k in 0 to 3 {
+            for k in 0 to last {
                 sys.memset(rxbuf, 300, k * 16 + round + 1)
                 if socket.send_all(fds[k], rxbuf, 300) != 300 {
                     det(" send ")
@@ -701,7 +807,7 @@ main {
                     return FAIL
                 }
             }
-            for k in 0 to 3 {
+            for k in 0 to last {
                 if socket.recv_all(fds[k], rxbuf, 300) != 300 {
                     det(" recv ")
                     det_errno()
@@ -722,12 +828,18 @@ main {
     ; open echo connections until the socket table is full
     sub t_maxsock() -> ubyte {
         ubyte count = 0
-        ubyte expect = socket.MAX_SOCKETS - socket.used_count()
+        ubyte expect = socket.MAX_CONNECTIONS - socket.used_count()
         repeat {
             ubyte fd = socket.create(socket.SOCK_STREAM)
             if fd == socket.INVALID_SOCKET
                 break
             if not socket.connect(fd, cfg.server, cfg.port) {
+                ; the hardware's limit, below the socket table's
+                if socket.errno == socket.EMFILE and count == expect {
+                    void socket.close(fd)
+                    socket.errno = socket.EMFILE
+                    break
+                }
                 det("connect #")
                 detn(count + 1)
                 det(": ")
@@ -960,6 +1072,8 @@ main {
     uword[] udp_sizes = [1, 12, 512, 892]
 
     sub t_udp() -> ubyte {
+        if not have_udp()
+            return SKIP
         ubyte fd = socket.create(socket.SOCK_DGRAM)
         if not socket.connect(fd, cfg.server, cfg.port) {
             det("connect: ")
@@ -1064,6 +1178,25 @@ main {
     ; ------------------------------------------------------------------
 
     ; a UDP socket to the server, on local port lport (0 = any)
+    ; does the driver have UDP?  Asked once; without it the UDP tests skip
+    ubyte udp_known         ; 0 not asked yet, 1 yes, 2 no
+    sub have_udp() -> bool {
+        if udp_known == 0 {
+            udp_known = 1
+            ubyte fd = socket.create(socket.SOCK_DGRAM)
+            if fd != socket.INVALID_SOCKET {
+                if not socket.connect(fd, cfg.server, cfg.port) and socket.errno == socket.EOPNOTSUPP
+                    udp_known = 2
+                void socket.close(fd)
+            }
+        }
+        if udp_known == 2 {
+            det("no udp in this driver")
+            return false
+        }
+        return true
+    }
+
     sub udp_open(uword host, uword lport) -> ubyte {
         ubyte fd = socket.create(socket.SOCK_DGRAM)
         if fd == socket.INVALID_SOCKET {
@@ -1077,9 +1210,11 @@ main {
             void socket.close(fd)
             return socket.INVALID_SOCKET
         }
+        trace(" udp connect fd", fd)
         if not socket.connect(fd, host, cfg.port) {
             det("connect: ")
             det_errno()
+            trace(" udp connect failed, errno", socket.errno)
             ubyte err = socket.errno
             void socket.close(fd)
             socket.errno = err          ; keep the reason for the caller
@@ -1137,6 +1272,8 @@ main {
 
     ; three datagrams queued up must come out as three reads
     sub t_udp_bounds() -> ubyte {
+        if not have_udp()
+            return SKIP
         ubyte fd = udp_open(cfg.server, 0)
         if fd == socket.INVALID_SOCKET
             return FAIL
@@ -1177,6 +1314,8 @@ main {
 
     ; a datagram larger than the read: the first TRUNC_READ bytes, the rest gone
     sub t_udp_trunc() -> ubyte {
+        if not have_udp()
+            return SKIP
         const uword TRUNC_READ = 500
         ubyte fd = udp_open(cfg.server, 0)
         if fd == socket.INVALID_SOCKET
@@ -1238,6 +1377,8 @@ main {
     ; (1472 bytes) arrives whole when it fits MAX_RECV (UCI with
     ; socket_features.BIG_READS), else cut to MAX_RECV with EMSGSIZE.
     sub t_udp_whole() -> ubyte {
+        if not have_udp()
+            return SKIP
         const uword SIZE = 1472
         ubyte fd = udp_open(cfg.server, 0)
         if fd == socket.INVALID_SOCKET
@@ -1272,6 +1413,8 @@ main {
 
     ; a connected UDP socket takes datagrams only from its peer's port
     sub t_udp_wrongport() -> ubyte {
+        if not have_udp()
+            return SKIP
         ubyte fd = udp_open(cfg.server, 0)
         if fd == socket.INVALID_SOCKET
             return FAIL
@@ -1296,6 +1439,8 @@ main {
 
     ; sending to a port nobody listens on: what does the next recv say?
     sub t_udp_closed() -> ubyte {
+        if not have_udp()
+            return SKIP
         ubyte fd = socket.create(socket.SOCK_DGRAM)
         if not socket.connect(fd, cfg.server, cfg.port + 3) {
             det("connect: ")
@@ -1328,6 +1473,8 @@ main {
     uword[] udp_multi_sizes = [10, 300, 700]
 
     sub t_udp_multi() -> ubyte {
+        if not have_udp()
+            return SKIP
         ubyte[3] fds
         ubyte i
         for i in 0 to 2 {
@@ -1363,6 +1510,8 @@ main {
 
     ; bind() to a chosen local port; then a socket for any host
     sub t_udp_local() -> ubyte {
+        if not have_udp()
+            return SKIP
         uword lport = cfg.port + 6
         ubyte fd = udp_open(cfg.server, lport)
         if fd == socket.INVALID_SOCKET {
@@ -1419,6 +1568,8 @@ main {
     ; no gap the server sends faster than we read, so some are lost: that
     ; is UDP, and only bad data fails the test.
     sub t_udp_burst(ubyte gap) -> ubyte {
+        if not have_udp()
+            return SKIP
         const ubyte COUNT = 64
         const uword SIZE = 512
         ubyte fd = udp_open(cfg.server, 0)

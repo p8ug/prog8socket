@@ -47,6 +47,14 @@ socket_calypso_hw {
     const byte SOCK_STAT_HAS_DATA  = 1
     const byte SOCK_STAT_CONNECTED = 2
 
+    ; the firmware's error in the top 3 bits of the status (main/include/net.h),
+    ; set by lwIP's tcp_err and cleared only by the next open.  ABRT is 0, so
+    ; an aborted connection only shows as not connected.
+    const ubyte SOCK_ERR_MASK  = $e0
+    const ubyte SOCK_ERR_RST   = $20    ; reset (connect: refused)
+    const ubyte SOCK_ERR_CLSD  = $40
+    const ubyte SOCK_ERR_OTHER = $e0
+
     ; SOCK_DBG data looks like:
     ; tag [1 byte]
     ; tag-specific data [some bytes]

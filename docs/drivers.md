@@ -56,9 +56,16 @@ For the Calypso board, through its `net.bin` driver, which `init()` loads
 into RAM bank memory at `$A000` (`//:net.bin` on the SD card).  Source of
 `net.bin`: <https://codeberg.org/smrobtzz/x16-esp-fw>.
 
-- **Untested on hardware**: the programs build, but have not run on a
-  Calypso yet.
-- 4 hardware sockets, TCP only (`SOCK_DGRAM` fails with `EOPNOTSUPP`).
+- Tested on an X16 (2026-12-09): nettest passes but for long uploads.
+  The board's firmware has bugs the driver works around where it can;
+  see [Calypso firmware](calypso.md).
+- **A host name that does not resolve crashes the board** (it needs a
+  power cycle).  Give addresses, or names that resolve.
+- **Long uploads can lose data:** the firmware drops a send when its 5.7 KB
+  send buffer is full, and reports it as sent.
+- 4 hardware sockets (`MAX_CONNECTIONS`), TCP only (`SOCK_DGRAM` fails
+  with `EOPNOTSUPP`).
+- A send after the peer closed its side fails with `ENOTCONN`.
 - `MAX_SEND` 1024 bytes, `MAX_RECV` 255 bytes.
 - No `listen()` / `accept()`, no `local_ip()`.
 - `connect()` waits up to `socket.connect_timeout` (10 s).

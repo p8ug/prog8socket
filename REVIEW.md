@@ -278,7 +278,7 @@ At 20 MHz (turbo on): about 85 KB/s down, 178 KB/s up, 47 KB/s bidirectional.
 
 ## Still open
 
-- The Calypso driver is untested. Its connect, poll and recv logic follows the old code.
+- Done (2026-12-09): the Calypso driver runs on an X16; see docs/calypso.md.
 - Done (2026-12-09): nk, ported to this API, works on the C64U against `prog8nkd`
   on a Linux server and, with the new protocol in `../prog8nk`, on a Mac.
 - Optional upstream command: `OPEN_UDP_LOCAL` ($0A, UDP from a chosen local
@@ -614,3 +614,28 @@ fragments), and the new "udp 1472 whole" expects the whole datagram, or
 MAX_RECV bytes and EMSGSIZE with the switch off.  On the C64U at 64 MHz:
 nettest 33 pass, 0 fail, 3 skip with the switch on and off; netbench
 discard 305 KB/s with 719 reads per MB.
+
+## Calypso on the X16 (2026-12-09)
+
+First runs on an X16 with a Calypso board.  main.p8's echo worked at once.
+nettest found firmware bugs (all in docs/calypso.md, with suggested
+fixes): a failed name lookup crashes the board (NULL ip in the DNS
+callback), sends are dropped when lwIP's send buffer is full but reported
+as sent, a closed connection's callbacks stay on its slot, connections
+that are not connected are never freed, no send after the peer's FIN, the
+lookup's result byte is not in the reply, and net.bin reads 255 bytes per
+page.
+
+Driver: connect() sees the error bits (refused in 5 jiffies, not the 10 s
+timeout), send() fails with ENOTCONN on a socket that is no longer
+connected instead of losing the data, recv() reports a reset, slots are
+taken round robin, driver_stats() shows the four slots, the zero page
+arguments are set with nothing in between.  New: MAX_CONNECTIONS (4 on
+the Calypso, 8 on the UCI).
+
+nettest: a file log on the X16 (demo/filelog.p8, socket.txt: every
+line, each test's name before it runs, connects and closes, the slots
+after each test) that survives a hang; multi and max sockets use the
+connections the hardware has left; the UDP tests and local ip skip
+without them; bad host skips on the X16.  Result: 21 pass, 1 fail (bench
+up 32k: the dropped sends), 14 skip.

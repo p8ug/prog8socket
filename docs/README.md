@@ -9,6 +9,7 @@ on 8-bit Commodore machines.
 | [API reference](api.md) | Every subroutine, constant and error code |
 | [Drivers](drivers.md) | The Ultimate (UCI) and Calypso drivers: limits, firmware behavior, feature switches |
 | [Demos and tools](demos.md) | The example programs in `demo/`, the host side test servers and the test runs |
+| [Calypso firmware](calypso.md) | What the X16's Calypso board does wrong, how the driver copes, suggested firmware fixes |
 | [Overlays](overlays.md) | p8p8 overlays in the REU (C64): what works, what does not, what they cost; the library in an overlay |
 | [REU requirements](reu-requirements.md) | What the library would need from a shared REU library (for the p8p8 design) |
 

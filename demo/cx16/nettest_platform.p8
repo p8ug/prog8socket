@@ -1,0 +1,16 @@
+;
+; nettest's settings for this target.
+;
+; FILE_LOG: every line nettest sends to the server's log, the name of each
+; test before it runs and the driver's stats after it, also appended to
+; FILE_NAME on the disk (filelog.p8).  It survives a hang or a lost
+; connection.  Here the X16's results also go to the SD card: 'caly download socket.txt'.
+;
+nettest_platform {
+    const bool FILE_LOG = true
+    str FILE_NAME = "socket.txt"
+
+    ; the Calypso firmware crashes when a name lookup fails (a NULL ip in
+    ; net_dns_found_cb), and the X16 then waits for it for ever
+    const bool SKIP_BAD_HOST = true
+}

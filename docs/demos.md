@@ -67,6 +67,14 @@ plays from a pipe (an MP4 with its index at the start, like YouTube's
 format 18, which `-o -` picks).  When streamd stops before the video ends
 (`--frames`), yt-dlp ends with "Broken pipe".
 
+On the X16 (Calypso), with `nettestd.py` running on the host:
+
+```
+python3 tools/nettestd.py --exit-on-done &
+caly run --hard build/nettestcx16.prg
+caly download socket.txt        # the file log, also after a hang
+```
+
 `run-nettest` prints each test's result and exits with 0 when all passed.
 The host's firewall must let the C64 reach ports 6464 (and 6465 for the
 stream).

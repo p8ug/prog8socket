@@ -40,6 +40,8 @@ socket {
     ; largest single send() / recv()
     const uword MAX_SEND = socket_uci_hw.MAX_WRITE
     const uword MAX_RECV = socket_uci_hw.MAX_READ
+    ; connections open at once: the socket table (the firmware has about 10)
+    const ubyte MAX_CONNECTIONS = MAX_SOCKETS
 
     str info_buffer = "?" * 64
 
