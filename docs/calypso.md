@@ -10,6 +10,9 @@ reading that source.  Line references are to `main/net.c` and
 `x16/net/net.asm` of the upstream tree as of that day.
 
 What the driver does about each is in `src/socket_calypso.p8`'s header.
+`net.bin` is loaded into RAM bank `socket_calypso_hw.netbank` (the top
+bank unless the program picks one) and called with `JSRFAR`; see
+[drivers](drivers.md#calypso-commander-x16).
 
 ## Firmware versions
 

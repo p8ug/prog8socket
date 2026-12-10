@@ -1,5 +1,6 @@
 ;
-; Calypso (Commander X16) driver: net.bin at $A000, parameters in zero page.
+; Calypso (Commander X16) driver: net.bin at $A000 in RAM bank netbank,
+; parameters in zero page.
 ; See https://codeberg.org/smrobtzz/x16-esp-fw/src/branch/main/x16/net/net.p8
 ; socket_calypso.p8 builds the portable socket API on top of it.
 ;
@@ -7,6 +8,15 @@
 
 socket_calypso_hw {
     %option ignore_unused
+
+    ; The RAM bank net.bin is loaded into and called in: every net.bin
+    ; routine is called through JSRFAR with this bank selected, so the
+    ; program may have any bank selected (an overlay's, xmem's) when it
+    ; calls the library.  Set it before socket.init(); 0 (the default)
+    ; makes load() take the top bank, cx16.numbanks() - 1, which stays
+    ; clear of overlays (overlay n is RAM bank n).  A program that uses
+    ; xmem must ask xmem for the bank instead (see docs/calypso.md).
+    ubyte netbank
 
     const byte IP_V4 = 4
     const byte IP_V6 = 6
@@ -97,12 +107,12 @@ socket_calypso_hw {
         ; 0 ok, 1 failed (full firmware: the status then shows SOCK_ERR_OTHER)
         &ubyte res = $0004
     }
-    extsub $a000 = net_open() clobbers(A, X, Y)
+    extsub @bank netbank $a000 = net_open() clobbers(A, X, Y)
 
     sub close() {
         &ubyte socket = $0004
     }
-    extsub $a003 = net_close() clobbers(A, X, Y)
+    extsub @bank netbank $a003 = net_close() clobbers(A, X, Y)
 
     sub send() {
         &ubyte socket = $0004
@@ -112,7 +122,7 @@ socket_calypso_hw {
         &ubyte res = $0004              ; full firmware: 1 when nothing can be sent
         &uword sent_sz = $0005
     }
-    extsub $a006 = net_send() clobbers(A,X,Y)
+    extsub @bank netbank $a006 = net_send() clobbers(A,X,Y)
 
     sub recv() {
         &ubyte socket = $0004
@@ -122,12 +132,12 @@ socket_calypso_hw {
         &ubyte res = $0004
         &uword recv_sz = $0005
     }
-    extsub $a009 = net_recv() clobbers(A,X,Y)
+    extsub @bank netbank $a009 = net_recv() clobbers(A,X,Y)
 
     sub poll() {
         &ubyte[4] socket = $0004
     }
-    extsub $a00c = net_poll() clobbers(A,X,Y)
+    extsub @bank netbank $a00c = net_poll() clobbers(A,X,Y)
 
     ; net_poll, but only while the board is armed for a request: the
     ; handshake byte (Rd_BUF address 0, see x16/common/spi.asm) must read 1
@@ -213,7 +223,7 @@ _handshake
         &ubyte ip_ty = $0014
         &ubyte res = $0015
     }
-    extsub $a00f = net_gethostbyname() clobbers(A,X,Y)
+    extsub @bank netbank $a00f = net_gethostbyname() clobbers(A,X,Y)
 
     ; The net.bin that comes with the fixed firmware copies 256 bytes per
     ; page in net_recv (ldx #0 at $a376; the old one has ldx #$ff, 255
@@ -225,13 +235,22 @@ _handshake
     ; and the send result by a probe (see socket.probe_full()).
     const uword FIXED_SIGN = $a376
     sub fixed() -> bool {
-        return @(FIXED_SIGN) == $a2 and @(FIXED_SIGN + 1) == 0
+        ubyte old = cx16.getrambank()
+        cx16.rambank(netbank)
+        bool result = @(FIXED_SIGN) == $a2 and @(FIXED_SIGN + 1) == 0
+        cx16.rambank(old)
+        return result
     }
 
-    ; use socket_loader.loadbank() to load into $A000
+    ; load net.bin into $A000 of bank netbank (taking the top bank if it
+    ; is 0); the bank selected before is selected again after
     sub load() -> bool {
+        if netbank == 0
+            netbank = lsb(cx16.numbanks() - 1)
+        ubyte old = cx16.getrambank()
+        cx16.rambank(netbank)
         bool result = socket_loader.loadbank($a000, "//:net.bin", false)
-        ; cleanup.
+        cx16.rambank(old)
         return result
     }
 }

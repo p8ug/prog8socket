@@ -58,6 +58,28 @@ copy built into it, not a file on the SD card, so `net.bin` always
 matches the flashed firmware).  Source of
 `net.bin`: <https://codeberg.org/smrobtzz/x16-esp-fw>.
 
+- `net.bin` lives in RAM bank `socket_calypso_hw.netbank`, and every call
+  into it goes through `JSRFAR` with that bank selected, so the program
+  may have any bank selected (an overlay's, xmem's) when it calls the
+  library; `init()` selects the program's bank again after loading.
+  Left at 0, `init()` takes the top bank, `cx16.numbanks() - 1`, which
+  stays clear of overlays (overlay n is RAM bank n) however many there
+  are.  To choose, set it before `init()`:
+  - Without xmem nothing else manages the banks above the overlays: any
+    of them will do (with overlays 1 to k, k+1 is the first free one).
+  - With xmem (p8p8: directly, or through xpages, xstream or uilib's
+    saved screens) xmem owns every bank above the overlays, so ask it
+    for one.  It hands out byte addresses and `net.bin` is assembled for
+    `$A000`, so keep two banks and take the whole bank inside them:
+
+    ```prog8
+    long region = xmem.keep("calypso", 2 * 8192)
+    void xmem.map(xpages.aligned(region, 8192))  ; selects that bank, at $A000
+    socket_calypso_hw.netbank = cx16.getrambank()
+    ```
+
+    (not yet run).
+
 - Tested on an X16 (2026-12-09, 2026-12-10) with three firmwares; the
   upstream one has bugs.  `init()` tells them apart (see [Calypso
   firmware](calypso.md#firmware-versions)):
