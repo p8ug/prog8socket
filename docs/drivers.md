@@ -61,6 +61,10 @@ into RAM bank memory at `$A000` (`//:net.bin` on the SD card).  Source of
   pass, 2 skip).  See [Calypso firmware](calypso.md).
 - `init()` tells the fixed firmware by its `net.bin` and uses what it
   has; `driver_info()` says "(old firmware)" otherwise.
+- Status polls wait for the board's SPI handshake around the read
+  (`socket.SAFE_POLL`, on by default): `net_poll` alone can read wrong
+  bytes right after another `net.bin` call.  Off, `connect()` and
+  `recv()` pause a jiffy instead.  See [Calypso firmware](calypso.md).
 - 4 hardware sockets (`MAX_CONNECTIONS`), TCP and UDP.
 - `MAX_SEND` 1024 bytes, `MAX_RECV` 1472 bytes.
 - UDP: `bind(fd, 0)` and no `bind()` take a local port (49152-65535),

@@ -129,6 +129,79 @@ socket_calypso_hw {
     }
     extsub $a00c = net_poll() clobbers(A,X,Y)
 
+    ; net_poll, but only while the board is armed for a request: the
+    ; handshake byte (Rd_BUF address 0, see x16/common/spi.asm) must read 1
+    ; twice in a row before the four status bytes are read, and 1 again
+    ; after; otherwise start over.  The board resets its SPI slave while it
+    ; re-arms after a command (the byte reads 2 then), and a register read
+    ; in that window can return wrong bytes.  Takes spi_mutex like net.bin,
+    ; so the keyboard / mouse / LED interrupt code leaves the SPI alone.
+    ; Results in poll.socket ($04-$07).  Waits for ever if the board never
+    ; becomes ready, like every net.bin command.
+    const uword SPI_MUTEX = $02b3
+    asmsub net_poll_safe() clobbers(A, X, Y) {
+        %asm {{
+VERA_SPI_DATA = $9f3e
+VERA_SPI_CTRL = $9f3f
+            lda  #1
+            sta  p8c_SPI_MUTEX
+_again
+            ldy  #2                 ; reads of 1 in a row still needed
+_ready
+            jsr  _handshake
+            bne  _again
+            dey
+            bne  _ready
+
+            lda  #%00000100         ; CS on, auto-tx
+            sta  VERA_SPI_CTRL
+            lda  #2                 ; Rd_BUF
+            sta  VERA_SPI_DATA
+            jmp  +
++           lda  #10                ; ADDR 10: the four status bytes
+            sta  VERA_SPI_DATA
+            jmp  +
++           stz  VERA_SPI_DATA      ; DUMMY
+            jmp  +
++           lda  VERA_SPI_DATA      ; start auto-tx
+            ldx  #0
+-           jmp  +
++           lda  VERA_SPI_DATA
+            sta  $04,x
+            inx
+            cpx  #4
+            bne  -
+            lda  #1                 ; CS off
+            sta  VERA_SPI_CTRL
+
+            jsr  _handshake         ; still armed after the read?
+            bne  _again
+            stz  p8c_SPI_MUTEX
+            rts
+
+; Z set when the handshake byte (Rd_BUF address 0) is 1
+_handshake
+            stz  VERA_SPI_CTRL      ; CS on
+            lda  #2                 ; Rd_BUF
+            sta  VERA_SPI_DATA
+            jmp  +
++           stz  VERA_SPI_DATA      ; ADDR 0
+            jmp  +
++           stz  VERA_SPI_DATA      ; DUMMY
+            jmp  +
++           stz  VERA_SPI_DATA      ; clock in the byte
+            jmp  +
++           ldx  VERA_SPI_DATA
+            lda  #1                 ; CS off
+            sta  VERA_SPI_CTRL
+            nop
+            nop
+            nop
+            cpx  #1
+            rts
+        }}
+    }
+
     sub gethostbyname() {
         &uword buf = $0004
         &uword buf_sz = $0006

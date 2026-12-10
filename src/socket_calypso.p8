@@ -53,6 +53,10 @@ socket {
     ; connections that can be open at once (the portable name)
     const ubyte MAX_CONNECTIONS = HW_SOCKETS
 
+    ; read the status with net_poll_safe (the board's handshake around the
+    ; read) instead of net_poll plus a jiffy's pause after net.bin calls
+    const bool SAFE_POLL = true
+
     ; jiffies connect() waits for the connection
     uword connect_timeout = 10 * 60
 
@@ -103,9 +107,7 @@ socket {
     ubyte fail_hw
     ubyte fail_status
     sub driver_stats() -> uword {
-        sys.set_irqd()
-        socket_calypso_hw.net_poll()
-        sys.clear_irqd()
+        poll_all()
         ubyte[HW_SOCKETS] bits
         ubyte hw
         for hw in 0 to HW_SOCKETS - 1
@@ -192,17 +194,26 @@ socket {
         return false
     }
 
-    ; net.bin status flags of one socket.  Not right after another net.bin
-    ; call: a poll while the board re-arms its SPI transfer after a command
-    ; can read wrong bytes (seen: "connected" for a socket still
-    ; connecting, right after net_open), and more polls there made the
-    ; board lose data.  Callers wait a jiffy first where a wrong answer
-    ; matters (see connect() and recv()).
+    ; net.bin status flags of one socket.  A plain net_poll right after
+    ; another net.bin call can read wrong bytes while the board re-arms its
+    ; SPI transfer (seen: "connected" for a socket still connecting, right
+    ; after net_open), and more polls there made the board lose data.
+    ; SAFE_POLL waits for the board's handshake around the read; without
+    ; it, callers wait a jiffy first where a wrong answer matters (see
+    ; connect() and recv()).
     sub hw_status(ubyte hw) -> ubyte {
-        sys.set_irqd()
-        socket_calypso_hw.net_poll()
-        sys.clear_irqd()
+        poll_all()
         return socket_calypso_hw.poll.socket[hw]
+    }
+
+    ; all four status bytes into socket_calypso_hw.poll.socket
+    sub poll_all() {
+        sys.set_irqd()
+        if SAFE_POLL
+            socket_calypso_hw.net_poll_safe()
+        else
+            socket_calypso_hw.net_poll()
+        sys.clear_irqd()
     }
 
     sub bind(ubyte fd, uword port) -> bool {
@@ -289,7 +300,8 @@ socket {
         empty_run[hw] = 0
         repeat {
             ; never poll right after net_open (see hw_status)
-            sys.wait(1)
+            if not SAFE_POLL
+                sys.wait(1)
             ubyte st = hw_status(hw)
             conn_status = st
             if conn_polls != 255
@@ -503,13 +515,15 @@ socket {
             return SOCKET_ERROR
         }
         if (st & socket_calypso_hw.SOCK_STAT_CONNECTED) == 0 {
-            ; that poll came right after net_recv (see hw_status): ask
-            ; again before ending the connection
-            sys.wait(1)
-            st = hw_status(hw)
-            if (st & (socket_calypso_hw.SOCK_STAT_HAS_DATA | socket_calypso_hw.SOCK_STAT_CONNECTED)) != 0 {
-                errno = EWOULDBLOCK
-                return SOCKET_ERROR
+            if not SAFE_POLL {
+                ; that poll came right after net_recv (see hw_status): ask
+                ; again before ending the connection
+                sys.wait(1)
+                st = hw_status(hw)
+                if (st & (socket_calypso_hw.SOCK_STAT_HAS_DATA | socket_calypso_hw.SOCK_STAT_CONNECTED)) != 0 {
+                    errno = EWOULDBLOCK
+                    return SOCKET_ERROR
+                }
             }
             last_end_status = st
             sock_state[fd] = STATE_EOF

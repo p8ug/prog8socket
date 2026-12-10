@@ -11,12 +11,14 @@ reading that source.  Line references are to `main/net.c` and
 
 What the driver does about each is in `src/socket_calypso.p8`'s header.
 
-**Status (2026-12-09):** all seven are fixed in a patched firmware (not
+**Status (2026-12-09):** bugs 1-7 are fixed in a patched firmware (not
 yet upstream), which also adds UDP send and puts the result codes and the
 UDP datagram format in `doc/usage/Network API.md`.  The driver tells it
 from the old one by the patched byte of bug 7 in `net.bin` (`$a377` is 0)
 and only then uses the fixes; the workarounds below stay for the old
 firmware.  With it nettest passes 34, skips 2 (local ip, listen).
+Bug 8 (`net_poll`) is not fixed in `net.bin` yet; the driver has its
+own bracketed poll.
 
 ## Bugs
 
@@ -135,21 +137,39 @@ pages: `ldx #$ff` gives 255 bytes, then `inc net.recv.buf + 1` moves on by
 **Driver:** `recv()` moves at most 255 bytes with the old `net.bin`,
 `MAX_RECV` (1472) with the fixed one.
 
-### Status polls right after a command
+### 8. net_poll reads without the handshake
 
-`net_poll` reads the status bytes from the SPI shared registers without
-the handshake commands use.  A poll right after another net.bin call
-(while the board re-arms its SPI transfer) can read wrong bytes: right
-after `net_open` it read "connected" for a connection still in
-SYN_SENT.  More polls there made it worse (the board lost data).
+Every command first reads the handshake byte (`Rd_BUF` address 0, see
+`x16/common/spi.asm`) until the board is armed for a request (1) or has
+a response ready (2).  `net_poll` reads the four status bytes (address
+10) without it.  After a command the board re-arms its SPI slave
+(`spi_ll_slave_reset()` in ESP-IDF's segment ISR, then the handshake
+byte becomes 1); a register read in that window can return wrong
+bytes.  Seen: right after `net_open`, "connected" for a connection still
+in SYN_SENT.  The driver sent at once, `net_send` refused, the close
+freed the connecting pcb, and lwIP answered the Mac's SYN-ACK with an
+RST: about 1 connection in 1200-3600 lost.  Polling twice back to back
+made the board lose data.
 
-**Driver:** `connect()` waits a jiffy before its first poll; `recv()`
-asks again a jiffy later before it ends a connection on a "not
-connected" status.
+**Fix:** read the handshake byte until it is 1 (twice in a row), read
+the status, and read the handshake byte again: not 1, start over.  Take
+`spi_mutex` like the commands.  The byte only becomes 1 after the re-arm
+is over (ESP-IDF calls the "receive ready" callback after the reset).
 
-The status can also say data is waiting while `net_recv` returns
-nothing, for hundreds of calls in a row; `recv()` then keeps saying
-"try again" until the data comes.
+**Driver:** `socket_calypso_hw.net_poll_safe()` does that (with
+`socket.SAFE_POLL`, the default).  Without it, `connect()` waits a jiffy
+before its first poll and `recv()` asks again a jiffy later before it
+ends a connection.  Soaks on a freshly powered board (10 min each, with
+the second diagnostic image): bracketed poll 7160 cycles, jiffy waits
+8795, no failure in either; the board's counters showed no status
+register mismatch and no lost data.
+
+A side effect of reading data first and polling after: the poll after
+an empty `net_recv` often shows data that arrived in between (one
+cycle in four in the soak).  The board's own counters show it holds
+data during an empty read almost never (68 times in 390920, never
+twice in a row): that is ordering, not a firmware fault.  `recv()`
+says "try again" and the next call gets the data.
 
 ## Limits (not bugs)
 

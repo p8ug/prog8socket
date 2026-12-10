@@ -680,20 +680,34 @@ firmware found two driver races, both fixed:
   (the firmware's diagnostic log and a packet capture proved it: the
   driver sent at once, net_send refused, the close freed the
   connecting pcb and lwIP answered the SYN-ACK with an RST).  About 1 in
-  1200-3600 connects.  connect() now waits a jiffy before its first
-  poll, and recv() polls again a jiffy later before it ends a
-  connection.  Polling twice back to back instead made the board lose
-  data (A/B tested): fewer polls near a command, not more.
+  1200-3600 connects.  The cause: net_poll reads the status registers
+  without the handshake the commands use, and the board resets its SPI
+  slave while it re-arms after a command.  Polling twice back to back
+  made the board lose data (A/B tested).  The fix,
+  socket_calypso_hw.net_poll_safe() (socket.SAFE_POLL): wait for the
+  handshake byte to read 1 twice, read the status, check the byte
+  again.  The fallback without it: connect() waits a jiffy before its
+  first poll, recv() polls again a jiffy later before it ends a
+  connection.
 
 Instrumentation in driver_stats() (the soak's HW line): the status at
 the last connection end, the longest run of empty reads (slot, status,
 net_recv res), how often the status said data was waiting while
 net_recv gave none, and the last failure with the connect() before it.
 
-Result on a freshly powered board: 9418 cycles in 10 minutes, no
-failures, 67 ms/cycle.  Still open (firmware): the status can say "data
-waiting" for hundreds of empty net_recv calls (2553 times in that run,
-469 in a row at most); after a long day of soaks the board slowed down
-(cycles 98 -> 300+ ms, "source recv: timed out"), stalled and dropped
-off the network until power cycled.
+A/B on freshly powered boards, 10 minute soaks with the second
+diagnostic image (heap, empty reads and status register counters):
+jiffy waits 8795 cycles, bracketed poll 7160 cycles, no failure in
+either, no leak, status register always equal to the firmware's
+status.  The driver's "data waiting but none read" count (one cycle in
+four) is the order of net_recv then poll: the board held data during
+an empty read 46 / 68 times in about 400000, never twice in a row.  The
+earlier note here that the status says "data waiting" for hundreds of
+empty reads was wrong: the run length counts the X16 waiting, the
+status is that of its last read.
+
+Still open (firmware): after a long day of soaks on the first
+diagnostic image the board slowed down (cycles 98 -> 300+ ms, "source
+recv: timed out"), stalled and dropped off the network until power
+cycled.  Not seen since.
 
