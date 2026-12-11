@@ -114,7 +114,7 @@ socket {
             errno = EISCONN
             return false
         }
-        if sock_type[fd] != SOCK_DGRAM {
+        if not socket_features.UDP or sock_type[fd] != SOCK_DGRAM {
             errno = EOPNOTSUPP
             return false
         }
@@ -128,6 +128,10 @@ socket {
             return false
         if sock_state[fd] != STATE_CREATED {
             errno = EISCONN
+            return false
+        }
+        if not socket_features.UDP and sock_type[fd] != SOCK_STREAM {
+            errno = EOPNOTSUPP
             return false
         }
         bool ok

@@ -126,6 +126,7 @@ a switch that is off is left out of the program:
 |--------|---------|--------|
 | `TRACK_SOCKETS` | `true` | [Socket tracking](#socket-tracking) (UCI only) |
 | `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and the driver's reply buffer is 580 bytes smaller |
+| `UDP` | `true` | `SOCK_DGRAM` sockets.  Off: `connect()` and `bind()` of one fail with `EOPNOTSUPP` and the UDP code is left out; with the Calypso driver so is its 1491 byte datagram buffer (for programs that use only TCP) |
 
 To change one, copy `socket_features.p8` (keeping the block name and every
 constant) into a directory of the program that comes before the library's

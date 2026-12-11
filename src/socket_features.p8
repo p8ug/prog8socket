@@ -27,4 +27,10 @@ socket_features {
     ; driver's reply buffer is about 580 bytes smaller.  Buffers that are
     ; passed to recv() with size MAX_RECV must hold MAX_RECV bytes.
     const bool BIG_READS = true
+
+    ; UDP (SOCK_DGRAM sockets).  Off: connect() and bind() of a SOCK_DGRAM
+    ; socket fail with EOPNOTSUPP, and the UDP code is left out; on the X16
+    ; (Calypso) so is the driver's 1491 byte datagram buffer.  For programs
+    ; that use only TCP.
+    const bool UDP = true
 }

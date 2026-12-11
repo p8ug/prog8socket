@@ -27,6 +27,8 @@
 ;     datagrams from the address and port connect() was given (any, for
 ;     0.0.0.0 and port 0).  bind(fd, 0) and no bind take a port of ours,
 ;     as the firmware does not say which one it picked
+;   - socket_features.UDP off: no UDP on any firmware, and no datagram
+;     buffer (1491 bytes)
 ;
 ; Old firmware, and firmware with the bug fixes only (full_fw false):
 ;   - TCP only: SOCK_DGRAM connect() fails with EOPNOTSUPP
@@ -44,6 +46,7 @@
 
 %import socket_base
 %import socket_calypso_hw
+%import socket_features
 
 socket {
     %option ignore_unused
@@ -262,7 +265,7 @@ socket {
             errno = EISCONN
             return false
         }
-        if sock_type[fd] != SOCK_DGRAM or not full_fw {
+        if not socket_features.UDP or sock_type[fd] != SOCK_DGRAM or not full_fw {
             errno = EOPNOTSUPP
             return false
         }
@@ -276,9 +279,10 @@ socket {
     ubyte[HW_SOCKETS * ADDR_SZ] peer_addr
     uword[HW_SOCKETS] peer_port
     bool[HW_SOCKETS] peer_any       ; 0.0.0.0: from any address
-    ; a datagram with its header, sent or received
+    ; a datagram with its header, sent or received (1 byte without UDP:
+    ; prog8c keeps a memory() slab even when nothing uses it)
     const uword DGRAM_SZ = socket_calypso_hw.UDP_HDR_SZ + MAX_RECV
-    uword dgram = memory("calypso_dgram", DGRAM_SZ, 0)
+    uword dgram = memory("calypso_dgram", if socket_features.UDP DGRAM_SZ else 1, 0)
     ; the next local port bind(fd, 0) takes (49152-65535)
     uword next_lport
 
@@ -350,7 +354,7 @@ socket {
             return false
         }
         bool udp = sock_type[fd] == SOCK_DGRAM
-        if udp and not full_fw {
+        if udp and not (socket_features.UDP and full_fw) {
             errno = EOPNOTSUPP
             return false
         }
@@ -359,7 +363,7 @@ socket {
             errno = EMFILE
             return false
         }
-        if udp
+        if socket_features.UDP and udp
             return connect_udp(fd, hw, host, port)
 
         if not resolve(host)
@@ -474,7 +478,7 @@ socket {
         }
         if size > MAX_SEND
             size = MAX_SEND
-        if sock_type[fd] == SOCK_DGRAM
+        if socket_features.UDP and sock_type[fd] == SOCK_DGRAM
             return send_udp(sock_handle[fd], buf, size)
         if size == 0 {
             errno = EOK
@@ -561,7 +565,7 @@ socket {
             return SOCKET_ERROR
         }
         ubyte hw = sock_handle[fd]
-        if sock_type[fd] == SOCK_DGRAM
+        if socket_features.UDP and sock_type[fd] == SOCK_DGRAM
             return recv_udp(hw, buf, size)
         if size > max_read
             size = max_read
