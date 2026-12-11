@@ -10,8 +10,67 @@ The library's files, all in `src/`:
 | `socket_calypso.p8` | `socket` | The Commander X16 Calypso driver |
 | `socket_calypso_hw.p8` | `socket_calypso_hw` | The `net.bin` interface |
 | `socket_loader.p8` | `socket_loader` | Loads `net.bin` (X16) |
+| `socket_zimodem.p8` | `socket` | The ZiModem driver (X16 serial / WiFi card) |
+| `cx16/socket_uart_platform.p8` | `socket_uart` | The X16 serial card's UART, used by the ZiModem driver |
 | `socket_features.p8` | `socket_features` | Feature switches (below) |
 | `<target>/socket_platform.p8` | `socket_platform` | Imports the target's driver; platform constants |
+
+## Choosing a driver
+
+**A program has exactly one driver, chosen when it is compiled.**  Every
+driver is a `socket` block with the same subroutines, so two of them in
+one program do not compile (`name conflict 'socket'`).  There is no way
+yet to build in several drivers and pick one at run time, e.g. to use
+the Calypso when there is one and the serial card otherwise.
+
+| Target | Hardware | Import |
+|--------|----------|--------|
+| C64, C128 | Ultimate (UCI) | `socket_uci` |
+| X16 | Calypso board | `socket_calypso` |
+| X16 | Serial / WiFi card with ZiModem | `socket_zimodem` |
+
+`socket_platform` imports each target's default: `socket_uci` on the C64
+and C128, `socket_calypso` on the X16.  So a program that does `%import
+socket_platform` gets the default driver of the target it is compiled
+for.  To use another one:
+
+- **A program only for the X16** imports the driver itself, in place of
+  `socket_platform`:
+
+  ```prog8
+  %import socket_zimodem
+  ```
+
+  This works with p8lib as it is and with `-srcdirs` by hand.
+
+- **A portable program** (one source for every target, importing
+  `socket_platform`) gets its own `socket_platform.p8` for that build, in
+  a directory that comes before the library's `src/cx16` in `-srcdirs`:
+
+  ```prog8
+  ; my-program/cx16zi/socket_platform.p8
+  %import socket_zimodem
+  ```
+
+  ```
+  p8c -target cx16 -srcdirs src:cx16zi:../libnet_uci/src:../libnet_uci/src/cx16 main.p8
+  ```
+
+  The `*cx16zi.prg` builds of this repository do this
+  (`demo/cx16zi/socket_platform.p8`, `PCCARGSCX16ZI` in the `Makefile`).
+  With p8lib, `socket_platform` is `replaceable` (like `socket_features`),
+  so the project may have its own; put its directory under the target in
+  the project's `p8lib.toml`, and `p8lib srcdirs -target cx16 -own` puts
+  it before the library:
+
+  ```toml
+  [targets]
+  cx16 = ["cx16zi"]
+  ```
+
+The C64 and C128 have only the UCI driver.  A SwiftLink style serial
+port under the ZiModem driver is planned ([serial
+design](serial-design.md)).
 
 ## Ultimate (UCI): C64, C128
 
@@ -117,6 +176,66 @@ matches the flashed firmware).  Source of
 - No `listen()` / `accept()`, no `local_ip()`.
 - `connect()` waits up to `socket.connect_timeout` (10 s).
 
+## ZiModem: Commander X16 serial / WiFi card
+
+For the X16 serial card with an ESP32 running ZiModem (tested with
+"Zimodem ESP32 Firmware v4.0.2", the X16 build).  The driver talks to
+ZiModem's AT command line through the card's UART
+(`socket_uart`, a TL16C2550).  How it works, and what was learned
+about ZiModem on the way: [serial design](serial-design.md).
+
+- **Finding the card:** set `socket_uart.base` to the UART's address
+  before `init()` to use that one.  Left at 0, `init()` tries each UART
+  from `$9F60` to `$9FF8` (`$9FB0`-`$9FBF` left out) and takes the first
+  that answers `AT` with `OK`, at any speed.  A card's address is set by
+  jumpers (`$9FE0` by default) and an X16 may have several cards: set
+  `base` to choose.  A UART with no modem behind it (e.g. a MIDI card's)
+  costs about 4 seconds of `init()`; `base` skips the search.
+- **Speed:** `init()` finds the modem at any speed from 300 to 921600
+  baud, sets it up at 115200, then switches to the speed of
+  `socket_features.ZIMODEM_SPEED` (default 230400, see [feature
+  switches](#feature-switches)).  The speed is not written to the modem
+  (`AT&W`), so it starts at its own speed after it is switched off, and
+  the next program finds it wherever this one left it.  `driver_info()`
+  gives the firmware and the speed in use, e.g. "Zimodem ESP32 Firmware
+  v4.0.2 230400".
+- `init()` resets the modem (`ATZ`), which closes the connections an
+  earlier program left open.
+- 4 connections (`MAX_CONNECTIONS`), TCP only: `SOCK_DGRAM` fails with
+  `EOPNOTSUPP`.  No half-close: a send after the peer closed fails with
+  `ENOTCONN`.  No `listen()` / `accept()` yet (`EOPNOTSUPP`).
+  `local_ip()` works.
+- `MAX_SEND` 256 bytes (one `ATTn`: nothing holds the X16 back, so no
+  more than the ESP32 buffers), `MAX_RECV` 511 bytes.
+- The modem looks host names up.  It answers `NO ANSWER` both for a name
+  that does not resolve and for a refused connection: `connect()` gives
+  `EHOSTUNREACH` for a name, `ECONNREFUSED` for a dotted ip address.
+- **Pull model:** the modem sends nothing until the driver asks for one
+  packet (up to 127 bytes), which it does in `recv()` only when every
+  open connection's 512 byte receive ring has room for a whole packet.
+  So data cannot overrun the X16, but **a socket left unread holds up the
+  others**: read every socket that may receive, or close it.
+- **Interrupts are off while a packet is read** (the X16's interrupt can
+  take longer than the UART's 16 byte FIFO lasts): from asking for it,
+  up to about 20 ms waiting for the first byte, to its last byte (6 ms
+  for 127 bytes at 230400).  Programs that need every frame's interrupt
+  (music, raster effects) may notice.
+- About 2 KB of receive rings (a `memory()` slab) and a 256 byte packet
+  buffer, all in main RAM: no RAM bank is used, so overlays and xmem
+  are no concern.
+- `driver_stats()`: `pk` packets, `xon` packet requests, `ovr` UART
+  overruns, `drop` bytes for no open connection, `rsync` times the
+  command line was brought back in step, `stall` bytes the UART could not
+  send, `coll` connects redone (ZiModem's id clash, see [serial
+  design](serial-design.md)), `none` requests without an answer.  `ovr`,
+  `drop`, `rsync` and `stall` should stay 0.
+- The packets' checksum (crc8) is not checked yet.
+- Tested on an X16 (2026-12-11): nettest 24 pass, 0 fail, 12 skip (UDP,
+  half-close, listen) at every speed.  At 230400 about 10.8 KB/s down,
+  14.4 KB/s up; a 10 minute soak without a failure.  460800 and 921600
+  pass nettest (13 KB/s down, 20-26 KB/s up) but lose a command reply
+  about once in 4000 soak cycles.
+
 ## Feature switches
 
 `src/socket_features.p8` holds the defaults as constants, so the code for
@@ -127,6 +246,7 @@ a switch that is off is left out of the program:
 | `TRACK_SOCKETS` | `true` | [Socket tracking](#socket-tracking) (UCI only) |
 | `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and the driver's reply buffer is 580 bytes smaller |
 | `UDP` | `true` | `SOCK_DGRAM` sockets.  Off: `connect()` and `bind()` of one fail with `EOPNOTSUPP` and the UDP code is left out; with the Calypso driver so is its 1491 byte datagram buffer (for programs that use only TCP) |
+| `ZIMODEM_SPEED` | `1` | The serial speed of the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card): 0 115200, 1 230400, 2 460800, 3 921600 baud.  230400 has passed a 10 minute soak; 460800 and up are faster but lose a command reply now and then |
 
 To change one, copy `socket_features.p8` (keeping the block name and every
 constant) into a directory of the program that comes before the library's

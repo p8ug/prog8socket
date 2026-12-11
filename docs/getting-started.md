@@ -31,8 +31,10 @@ p8c -target cx16 -srcdirs src:../libnet_uci/src:../libnet_uci/src/cx16 main.p8
 ```
 
 (`prog8c` takes the same options.)  The target directory is what picks
-the driver: every target has a `socket_platform.p8` that imports the right
-one.
+the driver: every target has a `socket_platform.p8` that imports its
+default one (the Calypso on the X16).  For the X16's serial / WiFi card
+see [choosing a driver](drivers.md#choosing-a-driver): the driver is
+chosen when the program is compiled, one per program.
 
 ## A first program
 
