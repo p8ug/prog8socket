@@ -240,7 +240,8 @@ _handshake
     ;     lda recv_sz+1 / pha / ldx #n / ldy #0 / lda recv_sz+1
     ; (net_send's loop is the same but for what comes before it).
     ; socket.init() tells the firmware with the enhancements by a probe
-    ; (see socket.probe_full()).
+    ; (see socket.probe_full()).  Only for a net.bin without capability
+    ; bits (see caps()).
     sub fixed() -> bool {
         ubyte old = cx16.getrambank()
         cx16.rambank(netbank)
@@ -253,6 +254,22 @@ _handshake
                 break
             }
         }
+        cx16.rambank(old)
+        return result
+    }
+
+    ; Capability bits: the word at $a0fe of net.bin (upstream 9.4 and
+    ; later).  The firmware puts its own bits there as it sends //:net.bin;
+    ; release 9.3 and older, and our older firmware, have $0000.
+    const uword CAPS_ADDR = $a0fe
+    const uword CAP_SET1 = $0001      ; 9.4: the bug fixes, error status bit
+    const uword CAP_VERA_SD = $0002
+    const uword CAP_SET2 = $0004      ; half-close, open status, reopen, UDP send
+
+    sub caps() -> uword {
+        ubyte old = cx16.getrambank()
+        cx16.rambank(netbank)
+        uword result = peekw(CAPS_ADDR)
         cx16.rambank(old)
         return result
     }

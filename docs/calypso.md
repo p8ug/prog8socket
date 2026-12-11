@@ -16,11 +16,13 @@ bank unless the program picks one) and called with `JSRFAR`; see
 
 ## Firmware versions
 
-The driver works with four firmwares.  The fixes went upstream as two
+The driver works with five firmwares.  The fixes went upstream as two
 pull requests (2026-12-10): `net-bugfixes` and `net-fixes`, which is
 `net-bugfixes` plus enhancements.  Upstream has a new maintainer since,
 whose Release 9.3 has the bug fixes (merged from our reports) but not
-the enhancements, and changes of its own.
+the enhancements, and changes of its own.  Release 9.4 adds capability
+bits to `net.bin`; `net-fixes-v2` is our enhancements rebased onto it,
+with a capability bit of their own.
 
 | Firmware | What it has | `driver_info()` | nettest |
 |---|---|---|---|
@@ -28,12 +30,23 @@ the enhancements, and changes of its own.
 | Bug fixes (`net-bugfixes`) | bugs 1-5, 7, 8 fixed; UDP receive fixed; joins the strongest access point | "calypso net.bin (bug fixes only)" | 23 pass, 13 skip |
 | Full (`net-fixes`) | the bug fixes, plus half-close (bug 6), UDP send, a `net_open` that fails at once and a `net_send` result code, `net_open` closing a slot still open; result codes and the UDP datagram format in `doc/usage/Network API.md` | "calypso net.bin" | 34 pass, 2 skip |
 | Upstream Release 9.3 (new maintainer) | the bug fixes; `net_send` result 1 when not connected; the error bit (below); calls time out when the ESP does not answer; no half-close, no UDP send | "calypso net.bin (bug fixes only)" | 23 pass, 13 skip; 5 minute soak without a failure (2026-12-11) |
+| Upstream Release 9.4 | 9.3 plus the capability bits (`$0003`: `CAP_SET1`, `CAP_VERA_SD`) | "calypso net.bin caps $0003" | not run; taken as the bug fixes only |
+| Full on 9.4 (`net-fixes-v2`) | 9.4 plus the enhancements, `CAP_SET2` (`$0007`) | "calypso net.bin caps $0007" | 34 pass, 2 skip; 5 minute soak without a failure (2026-12-11) |
 
 The skips: local ip and listen everywhere; half-close and the ten UDP
 tests without the full firmware; bad host with the old firmware.
 
 How `init()` tells them apart:
 
+- **Capability bits** (Release 9.4 and later): the word at `$a0fe` of
+  `net.bin` (`socket_calypso_hw.caps()`).  The firmware puts its own
+  bits there as it sends `//:net.bin`.  Any bit means the bug fixes;
+  `CAP_SET2` (`$0004`) means the enhancements as well (half-close, a
+  failed `net_open` in the status at once, `net_open` closing a slot
+  still open, UDP send).  Release 9.3 and older, and our older
+  branches, read `$0000` there (checked against the `net.bin` of every
+  branch), and get the two checks below.  `driver_info()` shows the
+  word when there is one.
 - The firmware serves `//:net.bin` from its own image (not the SD card),
   so `net.bin` always belongs to the flashed firmware.  Its bug 7 fix
   (`ldx #0` in `net_recv`'s page loop) marks every patched firmware.
@@ -45,10 +58,8 @@ How `init()` tells them apart:
   before it).  Checked against the `net.bin` of every branch.
 - A TCP `net_open` to address 0 fails at once (`res` 1) only with the
   full firmware; the bug fixes alone (ours and Release 9.3) take it,
-  and `net_close` frees it.  The probe runs only on a patched firmware.
-  **A rebase of the enhancements onto upstream must keep that** (the
-  `ip_addr_isany` check in `net_open`), or the driver takes the result
-  for the bug fixes only.
+  and `net_close` frees it.  The probe runs only on a patched firmware
+  without capability bits.
 
 Release 9.3 differences the driver handles:
 

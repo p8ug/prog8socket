@@ -9,11 +9,12 @@
 ; Tested on an X16 with a Calypso board (2026-12-09), against the firmware
 ; source in x16-esp-fw (main/net.c), which decides most of the behavior.
 ; docs/calypso.md lists the firmware bugs found and their fixes.  init()
-; tells the fixed firmware from the old one by its net.bin (see
-; socket_calypso_hw.fixed()); the old one gets the workarounds.  The
-; fixed firmware comes in two: with the bug fixes only, and with the
+; reads net.bin's capability bits (upstream 9.4 and later, see
+; socket_calypso_hw.caps()): any bit means the bug fixes, CAP_SET2 the
 ; enhancements as well (half-close, UDP send, open and send result
-; codes); init() tells them apart with a probe (probe_full()).  With the
+; codes).  A net.bin without them (release 9.3 and older, our older
+; firmware) is told by its code (socket_calypso_hw.fixed()) and a probe
+; (probe_full()); the old firmware gets the workarounds.  With the
 ; bug fixes only, the old firmware's send(), no UDP and no half-close
 ; apply (see below).
 ;
@@ -57,6 +58,8 @@ socket {
     const uword MAX_RECV = 1472
     ; per recv() call: MAX_RECV, 255 with the old firmware
     uword max_read = 255
+    ; net.bin's capability bits (socket_calypso_hw.caps()), 0 without
+    uword fw_caps
     ; the firmware is the fixed one (see the header)
     bool fixed_fw
     ; ... with the enhancements: half-close, UDP send, open and send
@@ -84,9 +87,15 @@ socket {
             errno = ENODEV
             return false
         }
-        fixed_fw = socket_calypso_hw.fixed()
+        fw_caps = socket_calypso_hw.caps()
+        if fw_caps != 0 {
+            fixed_fw = true
+            full_fw = fw_caps & socket_calypso_hw.CAP_SET2 != 0
+        } else {
+            fixed_fw = socket_calypso_hw.fixed()
+            full_fw = fixed_fw and probe_full()
+        }
         max_read = if fixed_fw MAX_RECV else 255
-        full_fw = fixed_fw and probe_full()
         errno = EOK
         return true
     }
@@ -111,7 +120,13 @@ socket {
         return full
     }
 
+    str info_caps = iso:"calypso net.bin caps $0000"
+
     sub driver_info() -> uword {
+        if fw_caps != 0 {
+            void strings.copy(conv.str_uwhex(fw_caps), &info_caps + len(info_caps) - 4)
+            return info_caps
+        }
         if full_fw
             return iso:"calypso net.bin"
         if fixed_fw
