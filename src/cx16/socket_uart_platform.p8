@@ -56,6 +56,10 @@ socket_uart {
     const uword B38400 = 24
     const uword B19200 = 48
     const uword B9600 = 96
+    const uword B4800 = 192
+    const uword B2400 = 384
+    const uword B1200 = 768
+    const uword B300 = 3072
 
     ; overruns seen by can_read() (diagnostics: should stay 0 with RTS/CTS)
     uword overruns
@@ -134,12 +138,12 @@ socket_uart {
         return true
     }
 
-    ; wait until everything put() gave is on the wire (at most a jiffy or
-    ; two), e.g. before a new speed
+    ; wait until everything put() gave is on the wire, e.g. before a new
+    ; speed (at most a second: the 16 byte FIFO takes 32 jiffies at 300)
     sub flush() {
         uword t0 = cbm.RDTIM16()
         while reg(LSR) & LSR_TEMT == 0 {
-            if cbm.RDTIM16() - t0 > 2
+            if cbm.RDTIM16() - t0 > 60
                 return
         }
     }

@@ -100,8 +100,13 @@ and only `$9F80` answered `AT` with `OK`, so that is the modem.
   passes at all four; download levels off at about 13 KB/s (a round trip
   per 127 byte packet), upload reaches 26 KB/s at 921600.  10 minute
   soak: 460800 1 failure in 8175 cycles, 921600 2 in 8513, each a
-  command reply (`ATH`, `ATT`) that did not come, no overrun.  The
-  default stays 115200.
+  command reply (`ATH`, `ATT`) that did not come, no overrun; 230400
+  (7333 cycles) and 115200 (5687) none.  The default is 230400.
+- **Finding the modem:** `init()` tries AT at every speed from 300 to
+  921600 (the likeliest first), sets the modem up at 115200, then asks
+  for the speed of `ZIMODEM_SPEED`.  It never writes it (`AT&W`): the
+  power-on speed stays the owner's.  Tested from 300, 2400 and 921600.
+  A UART with no modem costs about 4 seconds.
 - **RTS/CTS mode (`AT&K3`):** packets and `NO CARRIER` lines come
   whenever there is data, also between a command and its reply (seen:
   `OK`, a packet, then `CONNECT 6`).

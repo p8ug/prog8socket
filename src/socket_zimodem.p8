@@ -50,13 +50,23 @@ socket {
     const uword MAX_RECV = ZM_RING - 1
     ; the largest packet (S40): a ring needs this much room for an XON
     const ubyte ZM_PACKET = 127
-    ; ZiModem starts at 115200 baud; init() then asks for the speed of
-    ; socket_features.ZIMODEM_SPEED (0 115200, 1 230400, 2 460800, 3 921600)
-    ; and falls back to 115200 if the modem does not answer there
+    ; The speeds, slowest first.  init() finds the modem at any of them
+    ; (it keeps the last ATB until switched off), sets it up at 115200,
+    ; then asks for 115200 + socket_features.ZIMODEM_SPEED (0 115200,
+    ; 1 230400, 2 460800, 3 921600), never written to the modem (AT&W):
+    ; the next program finds it where this one left it.
     const uword ZM_BAUD = socket_uart.B115200
-    uword[] zm_divisors = [socket_uart.B115200, socket_uart.B230400, socket_uart.B460800, socket_uart.B921600]
-    str[] zm_rates = [iso:"115200", iso:"230400", iso:"460800", iso:"921600"]
-    ubyte zm_speed                              ; the speed in use (as ZIMODEM_SPEED)
+    uword[] zm_divisors = [socket_uart.B300, socket_uart.B1200, socket_uart.B2400, socket_uart.B4800,
+                           socket_uart.B9600, socket_uart.B19200, socket_uart.B38400, socket_uart.B57600,
+                           socket_uart.B115200, socket_uart.B230400, socket_uart.B460800, socket_uart.B921600]
+    str[] zm_rates = [iso:"300", iso:"1200", iso:"2400", iso:"4800",
+                      iso:"9600", iso:"19200", iso:"38400", iso:"57600",
+                      iso:"115200", iso:"230400", iso:"460800", iso:"921600"]
+    const ubyte SP_115200 = 8                   ; the index of 115200
+    const ubyte SP_4800 = 3                     ; this and slower: longer waits
+    ; the order find_speed() tries them in: the likeliest first
+    ubyte[] zm_search = [8, 9, 11, 10, 7, 6, 5, 4, 3, 2, 1, 0]
+    ubyte zm_speed                              ; the speed in use (index)
     const ubyte ZM_XON = $11
 
     ; receive rings, one per slot
@@ -137,9 +147,9 @@ socket {
         zm_ip_ok = false
         if command(iso:"ATI2", 60) == R_OK
             zm_ip_ok = parse_ip()
-        zm_speed = 0
-        if socket_features.ZIMODEM_SPEED != 0 and socket_features.ZIMODEM_SPEED < len(zm_divisors)
-            void set_speed(socket_features.ZIMODEM_SPEED)
+        zm_speed = SP_115200
+        if socket_features.ZIMODEM_SPEED != 0 and socket_features.ZIMODEM_SPEED <= 3
+            void set_speed(SP_115200 + socket_features.ZIMODEM_SPEED)
         errno = EOK
         return true
     }
@@ -163,21 +173,26 @@ socket {
     }
 
     ; at which speed does the modem answer AT?  (It keeps the last ATB
-    ; until it is switched off, e.g. after a program that set a higher
-    ; one.)  Sets zm_speed and the UART; false when at none.
+    ; until it is switched off, e.g. after a program that set another
+    ; one.)  Sets zm_speed and the UART; false when at none (a UART
+    ; without a modem costs about 4 seconds).
     sub find_speed() -> bool {
         ubyte sp
-        for sp in 0 to len(zm_divisors) - 1 {
+        for sp in zm_search {
             socket_uart.set_divisor(zm_divisors[sp])
+            ; slow speeds: AT and OK take 100 ms each at 300 baud
+            ubyte wait = 8
+            if sp <= SP_4800
+                wait = 30
             socket_uart.put(3)
-            drain(10)
-            if command(iso:"AT", 30) == R_OK {
+            drain(wait / 2)
+            if command(iso:"AT", wait) == R_OK {
                 zm_speed = sp
                 return true
             }
         }
         socket_uart.set_divisor(ZM_BAUD)
-        zm_speed = 0
+        zm_speed = SP_115200
         return false
     }
 
@@ -635,8 +650,8 @@ socket {
         socket_uart.auto_flow(false)
         if not find_speed()
             return false
-        if zm_speed != 0
-            return set_speed(0)
+        if zm_speed != SP_115200
+            return set_speed(SP_115200)
         return true
     }
 
