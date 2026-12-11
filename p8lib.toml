@@ -4,6 +4,7 @@ description = "BSD Socket style network library."
 license = "MIT"
 docs = ["README.md", "docs/getting-started.md", "docs/api.md", "docs/drivers.md", "docs/overlays.md"]
 prog8 = "14"             # the oldest version of the language this is written for
+replaceable = ["socket_features"]
 
 [targets]
 c128   = ["src/c128"]
