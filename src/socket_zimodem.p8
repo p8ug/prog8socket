@@ -25,6 +25,9 @@
 ;     UART that answers AT with OK; ATZ there closes what a previous
 ;     program left open
 ;   - the packet's crc8 is not checked yet
+;   - ZiModem's connection ids count on (ATCn, ATHn take the whole id), but
+;     a packet header carries only the low byte: connect() connects anew
+;     when that is in use by another open connection
 ;
 
 %import socket_base
@@ -66,7 +69,7 @@ socket {
     str zm_info = "?" * 63
     str zm_cmd = "?" * 100
     str info_buffer = "?" * 63
-    str stats_buffer = "?" * 80
+    str stats_buffer = "?" * 64
 
     ; diagnostics (driver_stats())
     uword zm_xons
@@ -75,6 +78,7 @@ socket {
     uword zm_dropped                            ; bytes for no socket of ours
     uword zm_noanswer                           ; XONs that got nothing
     uword zm_resyncs                            ; command line back in step
+    uword zm_collisions                         ; connects redone (id low byte in use)
 
     ; reply results
     const ubyte R_TIMEOUT = 0
@@ -137,21 +141,26 @@ socket {
     }
 
     sub driver_stats() -> uword {
+        ; most telling first; what does not fit in 63 characters is left
+        ; out (programs copy this into their own buffers)
         stats_buffer[0] = 0
-        stat(iso:"xon ", zm_xons)
-        stat(iso:" pk ", zm_packets)
-        stat(iso:" empty ", zm_empty)
-        stat(iso:" none ", zm_noanswer)
-        stat(iso:" drop ", zm_dropped)
-        stat(iso:" resync ", zm_resyncs)
+        stat(iso:"pk ", zm_packets)
+        stat(iso:" xon ", zm_xons)
         stat(iso:" ovr ", socket_uart.overruns)
+        stat(iso:" drop ", zm_dropped)
+        stat(iso:" rsync ", zm_resyncs)
         stat(iso:" stall ", socket_uart.stalls)
+        stat(iso:" coll ", zm_collisions)
+        stat(iso:" none ", zm_noanswer)
         return stats_buffer
     }
 
     sub stat(uword name, uword value) {
-        void strings.append(stats_buffer, name)
-        void strings.append(stats_buffer, conv.str_uw(value))
+        uword text = conv.str_uw(value)
+        if strings.length(stats_buffer) + strings.length(name) + strings.length(text) < len(stats_buffer) {
+            void strings.append(stats_buffer, name)
+            void strings.append(stats_buffer, text)
+        }
     }
 
     ; our address (ATI2)
@@ -204,15 +213,32 @@ socket {
             errno = EMFILE
             return false
         }
-        void strings.copy(iso:"ATC\"", zm_cmd)
-        void strings.append(zm_cmd, host)
-        void strings.append(zm_cmd, iso:":")
-        void strings.append(zm_cmd, conv.str_uw(port))
-        void strings.append(zm_cmd, iso:"\"")
-        when command(zm_cmd, timeout) {
+        ubyte result
+        uword id
+        repeat {
+            void strings.copy(iso:"ATC\"", zm_cmd)
+            void strings.append(zm_cmd, host)
+            void strings.append(zm_cmd, iso:":")
+            void strings.append(zm_cmd, conv.str_uw(port))
+            void strings.append(zm_cmd, iso:"\"")
+            result = command(zm_cmd, timeout)
+            if result != R_CONNECT
+                break
+            id = line_number(8)                     ; "CONNECT n"
+            ; packets carry the id's low byte only: an open connection 256
+            ; ids older must not be mistaken for this one, so connect anew
+            ; (the next id differs)
+            if slot_of(id) == $ff
+                break
+            zm_collisions++
+            void strings.copy(iso:"ATH", zm_cmd)
+            void strings.append(zm_cmd, conv.str_uw(id))
+            void command(zm_cmd, 60)
+        }
+        when result {
             R_CONNECT -> {
                 zm_fd[slot] = fd
-                zm_id[slot] = line_number(8)        ; "CONNECT n"
+                zm_id[slot] = id
                 zm_head[slot] = 0
                 zm_tail[slot] = 0
                 zm_closed[slot] = false
@@ -389,10 +415,14 @@ socket {
         return $ff
     }
 
+    ; the slot of a packet's or NO CARRIER's connection id.  ZiModem counts
+    ; ids on (CONNECT 277) but a packet header has only the low byte
+    ; ([ 21 ...]), so only that is compared (two open connections 256 ids
+    ; apart would be taken for each other)
     sub slot_of(uword id) -> ubyte {
         ubyte s
         for s in 0 to MAX_CONNECTIONS - 1 {
-            if zm_fd[s] != $ff and zm_id[s] == id
+            if zm_fd[s] != $ff and lsb(zm_id[s]) == lsb(id)
                 return s
         }
         return $ff

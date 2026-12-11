@@ -76,6 +76,21 @@ and only `$9F80` answered `AT` with `OK`, so that is the modem.
   tests so far; the soak will tell.
 - **`ATTn` is binary safe** (256 values echoed back in order, in both
   modes), and 600 bytes in one `ATTn` went through.
+- **Connection ids count on** across connections and `ATZ` (`CONNECT
+  277`), and `ATCn` / `ATHn` take the whole id, but a packet header
+  carries only its low byte (`[ 21 ...]`).  The driver matches packets on
+  the low byte and connects anew when a new id's low byte is that of a
+  connection still open (a long-lived one, 256 connections older).
+- **`ATC` fails with `NO ANSWER`** both for a name that does not resolve
+  and for a refused connection: the driver gives `EHOSTUNREACH` for a
+  name, `ECONNREFUSED` for a dotted ip.
+- **`ATTn` to a connection that is gone answers `ERROR` before it reads
+  the n bytes**, which then reach the command line as if typed.  The
+  driver waits about 3 ms for that `ERROR` before sending the bytes, and
+  gets back in step (`^C`, `AT` until `OK`) if a send still fails.
+- **The driver (2026-12-10):** nettest 24 pass, 0 fail, 12 skip (UDP,
+  half-close, listen); about 8 KB/s each way at 115200 baud; a 10 minute
+  soak 5856 cycles without a failure, overrun or resync.
 - **RTS/CTS mode (`AT&K3`):** packets and `NO CARRIER` lines come
   whenever there is data, also between a command and its reply (seen:
   `OK`, a packet, then `CONNECT 6`).
