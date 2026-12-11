@@ -68,6 +68,12 @@ for.  To use another one:
   cx16 = ["cx16zi"]
   ```
 
+  A `socket_platform.p8` of your own for the C64 or C128 must keep the
+  `socket_platform` block and its `TRACK_ADDR` (copy the library's
+  `src/c64/socket_platform.p8` or `src/c128/socket_platform.p8`): the UCI
+  driver uses it, and the program does not compile without it, also with
+  `socket_features.TRACK_SOCKETS` off.  The X16's needs only the import.
+
 The C64 and C128 have only the UCI driver.  A SwiftLink style serial
 port under the ZiModem driver is planned ([serial
 design](serial-design.md)).
