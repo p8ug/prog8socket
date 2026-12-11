@@ -311,9 +311,12 @@ socket {
         socket_calypso_hw.gethostbyname.buf = host
         socket_calypso_hw.gethostbyname.buf_sz = host_len
         socket_calypso_hw.net_gethostbyname()
-        ; patched firmware: 1 and no address type when it did not resolve
-        ; (the old one leaves junk in res, but always sets the type)
-        return not (socket_calypso_hw.gethostbyname.res == 1 and socket_calypso_hw.gethostbyname.ip_ty == 0)
+        ; fixed firmware: res 1 when it did not resolve, with no address
+        ; type (ours) or address 0.0.0.0 of type IP_V4 (upstream Release
+        ; 9.3).  The old one leaves junk in res, but always sets the type.
+        if socket_calypso_hw.gethostbyname.ip_ty == 0
+            return false
+        return not (fixed_fw and socket_calypso_hw.gethostbyname.res == 1)
     }
 
     ; a dotted IPv4 address ("192.168.1.10") into ipv4
@@ -395,7 +398,7 @@ socket {
                 conn_polls++
             if (st & socket_calypso_hw.SOCK_STAT_CONNECTED) != 0
                 break
-            if (st & socket_calypso_hw.SOCK_ERR_MASK) != 0 {
+            if (st & socket_calypso_hw.SOCK_ERR_ANY) != 0 {
                 ; lwIP gave up on it (and freed its pcb)
                 socket_calypso_hw.close.socket = hw
                 socket_calypso_hw.net_close()

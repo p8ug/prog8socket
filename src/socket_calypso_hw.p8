@@ -68,7 +68,12 @@ socket_calypso_hw {
 
     ; the firmware's error in the top 3 bits of the status (main/include/net.h),
     ; set by lwIP's tcp_err and cleared only by the next open.  ABRT is 0, so
-    ; an aborted connection only shows as not connected.
+    ; with the older firmwares an aborted connection only shows as not
+    ; connected; upstream Release 9.3 sets SOCK_STAT_ERROR with every
+    ; error (a reset reads $24), so there it shows.  SOCK_ERR_ANY: any
+    ; error, on every firmware (the others never set bit 2).
+    const ubyte SOCK_STAT_ERROR = 4
+    const ubyte SOCK_ERR_ANY   = $e4
     const ubyte SOCK_ERR_MASK  = $e0
     const ubyte SOCK_ERR_RST   = $20    ; reset (connect: refused)
     const ubyte SOCK_ERR_CLSD  = $40
@@ -225,19 +230,29 @@ _handshake
     }
     extsub @bank netbank $a00f = net_gethostbyname() clobbers(A,X,Y)
 
-    ; The net.bin that comes with the fixed firmware copies 256 bytes per
-    ; page in net_recv (ldx #0 at $a376; the old one has ldx #$ff, 255
-    ; bytes).  The firmware serves //:net.bin from its own image (not the
-    ; SD card), so this tells about the flashed firmware.  It is the sign
-    ; of the fixed firmware: reads above 255
-    ; bytes, the DNS result.  The firmware with only the bug fixes has the
-    ; same net.bin: socket.init() tells the one with half-close, UDP send
-    ; and the send result by a probe (see socket.probe_full()).
-    const uword FIXED_SIGN = $a376
+    ; The net.bin of the fixed firmware copies 256 bytes per page in
+    ; net_recv (ldx #0); the old one copies 255 (ldx #$ff).  The firmware
+    ; serves //:net.bin from its own image (not the SD card), so this
+    ; tells about the flashed firmware.  It is the sign of the fixed
+    ; firmware: reads above 255 bytes, the DNS result, net_open's result.
+    ; The loop is found by its code, as it moves from one net.bin to the
+    ; next (it was at $a376, it is elsewhere in upstream Release 9.3):
+    ;     lda recv_sz+1 / pha / ldx #n / ldy #0 / lda recv_sz+1
+    ; (net_send's loop is the same but for what comes before it).
+    ; socket.init() tells the firmware with the enhancements by a probe
+    ; (see socket.probe_full()).
     sub fixed() -> bool {
         ubyte old = cx16.getrambank()
         cx16.rambank(netbank)
-        bool result = @(FIXED_SIGN) == $a2 and @(FIXED_SIGN + 1) == 0
+        bool result = false
+        uword p
+        for p in $a000 to $afff {
+            if @(p) == $a5 and @(p + 1) == $06 and @(p + 2) == $48 and @(p + 3) == $a2
+                    and @(p + 5) == $a0 and @(p + 6) == 0 and @(p + 7) == $a5 and @(p + 8) == $06 {
+                result = @(p + 4) == 0
+                break
+            }
+        }
         cx16.rambank(old)
         return result
     }

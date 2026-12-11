@@ -145,8 +145,9 @@ matches the flashed firmware).  Source of
 
     (not yet run).
 
-- Tested on an X16 (2026-12-09, 2026-12-10) with three firmwares; the
-  upstream one has bugs.  `init()` tells them apart (see [Calypso
+- Tested on an X16 (2026-12-09 to 2026-12-11) with four firmwares; the
+  old upstream one has bugs, Release 9.3 (the new maintainer's) has our
+  bug fixes.  `init()` tells them apart (see [Calypso
   firmware](calypso.md#firmware-versions)):
 
   | Firmware | `driver_info()` | UDP | half-close | names | `recv()` | nettest |
@@ -154,6 +155,7 @@ matches the flashed firmware).  Source of
   | upstream | "calypso net.bin (old firmware)" | no | no | dotted ip only | 255 bytes | 18 pass, 4 fail (uploads), 14 skip |
   | bug fixes | "calypso net.bin (bug fixes only)" | no | no | yes | 1472 bytes | 23 pass, 13 skip |
   | full | "calypso net.bin" | yes | yes | yes | 1472 bytes | 34 pass, 2 skip |
+  | upstream Release 9.3 | "calypso net.bin (bug fixes only)" | no | no | yes | 1472 bytes | 23 pass, 13 skip |
 
 - Status polls wait for the board's SPI handshake around the read
   (`socket.SAFE_POLL`, on by default): `net_poll` alone can read wrong
