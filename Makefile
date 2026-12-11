@@ -52,7 +52,7 @@ PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
 PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg
-PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
+PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/zibaudcx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
 LIBSRCS	+= src/socket_features.p8
@@ -90,7 +90,7 @@ build/%cx16zi.prg: demo/%.p8 $(SRCSCX16) $(wildcard demo/cx16zi/*.p8) | build
 # turn off folds away)
 check: $(CONFIG)
 	@for pt in main:c64 main:cx16 nk:c64 nk:cx16 nettest:c64 nettest:cx16 ntp:c64 ntp:cx16 \
-			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16 bigread:c64 ziprobe:cx16; do \
+			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16 bigread:c64 ziprobe:cx16 zibaud:cx16; do \
 		p=$${pt%:*}; t=$${pt#*:}; \
 		{ \
 			echo "check $$p ($$t)"; \

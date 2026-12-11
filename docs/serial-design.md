@@ -91,6 +91,17 @@ and only `$9F80` answered `AT` with `OK`, so that is the modem.
 - **The driver (2026-12-10):** nettest 24 pass, 0 fail, 12 skip (UDP,
   half-close, listen); about 8 KB/s each way at 115200 baud; a 10 minute
   soak 5856 cycles without a failure, overrun or resync.
+- **`ATB<rate>` switches the speed before it answers**: the `OK` comes
+  at the new speed (`demo/zibaud.p8`).  The modem keeps it until it is
+  switched off, so the driver looks for the modem at every speed.
+- **Speeds (2026-12-11)**, `socket_features.ZIMODEM_SPEED`: the XON and
+  its whole answer are read by one assembly routine with interrupts off
+  (the X16's interrupt outlasts the 16 byte FIFO above 115200).  nettest
+  passes at all four; download levels off at about 13 KB/s (a round trip
+  per 127 byte packet), upload reaches 26 KB/s at 921600.  10 minute
+  soak: 460800 1 failure in 8175 cycles, 921600 2 in 8513, each a
+  command reply (`ATH`, `ATT`) that did not come, no overrun.  The
+  default stays 115200.
 - **RTS/CTS mode (`AT&K3`):** packets and `NO CARRIER` lines come
   whenever there is data, also between a command and its reply (seen:
   `OK`, a packet, then `CONNECT 6`).

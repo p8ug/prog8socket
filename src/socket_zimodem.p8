@@ -50,7 +50,13 @@ socket {
     const uword MAX_RECV = ZM_RING - 1
     ; the largest packet (S40): a ring needs this much room for an XON
     const ubyte ZM_PACKET = 127
+    ; ZiModem starts at 115200 baud; init() then asks for the speed of
+    ; socket_features.ZIMODEM_SPEED (0 115200, 1 230400, 2 460800, 3 921600)
+    ; and falls back to 115200 if the modem does not answer there
     const uword ZM_BAUD = socket_uart.B115200
+    uword[] zm_divisors = [socket_uart.B115200, socket_uart.B230400, socket_uart.B460800, socket_uart.B921600]
+    str[] zm_rates = [iso:"115200", iso:"230400", iso:"460800", iso:"921600"]
+    ubyte zm_speed                              ; the speed in use (as ZIMODEM_SPEED)
     const ubyte ZM_XON = $11
 
     ; receive rings, one per slot
@@ -126,13 +132,63 @@ socket {
         info_buffer[0] = 0
         if command(iso:"ATI", 60) == R_OK
             void strings.copy(zm_info, info_buffer)
+        ; our address now, at 115200: ATI2's answer is longer than the FIFO
+        ; holds at the higher speeds
+        zm_ip_ok = false
+        if command(iso:"ATI2", 60) == R_OK
+            zm_ip_ok = parse_ip()
+        zm_speed = 0
+        if socket_features.ZIMODEM_SPEED != 0 and socket_features.ZIMODEM_SPEED < len(zm_divisors)
+            void set_speed(socket_features.ZIMODEM_SPEED)
         errno = EOK
         return true
     }
 
-    ; the modem's identification (ascii), e.g. "Zimodem ESP32 Firmware v4.0.2"
+    ; ATB<rate>: the modem switches before it answers, so the UART switches
+    ; as soon as the command is out, and OK comes at the new speed; AT must
+    ; answer there too.  Otherwise the modem is looked for at every speed.
+    ; True when the speed is in use.
+    sub set_speed(ubyte speed) -> bool {
+        void strings.copy(iso:"ATB", zm_cmd)
+        void strings.append(zm_cmd, zm_rates[speed])
+        send_line(zm_cmd)
+        socket_uart.flush()
+        socket_uart.set_divisor(zm_divisors[speed])
+        if reply(60) == R_OK and command(iso:"AT", 30) == R_OK {
+            zm_speed = speed
+            return true
+        }
+        void find_speed()
+        return false
+    }
+
+    ; at which speed does the modem answer AT?  (It keeps the last ATB
+    ; until it is switched off, e.g. after a program that set a higher
+    ; one.)  Sets zm_speed and the UART; false when at none.
+    sub find_speed() -> bool {
+        ubyte sp
+        for sp in 0 to len(zm_divisors) - 1 {
+            socket_uart.set_divisor(zm_divisors[sp])
+            socket_uart.put(3)
+            drain(10)
+            if command(iso:"AT", 30) == R_OK {
+                zm_speed = sp
+                return true
+            }
+        }
+        socket_uart.set_divisor(ZM_BAUD)
+        zm_speed = 0
+        return false
+    }
+
+    ; the modem's identification (ascii), e.g. "Zimodem ESP32 Firmware
+    ; v4.0.2", and the speed in use
+    str info_full = "?" * 80
     sub driver_info() -> uword {
-        return info_buffer
+        void strings.copy(info_buffer, info_full)
+        void strings.append(info_full, iso:" ")
+        void strings.append(info_full, zm_rates[zm_speed])
+        return info_full
     }
 
     ; the last line the modem sent (ascii)
@@ -163,31 +219,39 @@ socket {
         }
     }
 
-    ; our address (ATI2)
+    ; our address (ATI2, asked by init())
+    ubyte[4] zm_ip
+    bool zm_ip_ok
     sub local_ip(uword ip4) -> bool {
-        if command(iso:"ATI2", 60) == R_OK {
-            uword p = zm_info
-            ubyte i
-            for i in 0 to 3 {
-                uword v = 0
-                ubyte digits = 0
-                while @(p) >= iso:'0' and @(p) <= iso:'9' {
-                    v = v * 10 + (@(p) - iso:'0')
-                    p++
-                    digits++
-                }
-                if digits == 0 or v > 255 or (i < 3 and @(p) != iso:'.')
-                    break
-                ip4[i] = lsb(v)
-                if i == 3 {
-                    errno = EOK
-                    return true
-                }
-                p++
-            }
+        if not zm_ip_ok {
+            errno = EIO
+            return false
         }
-        errno = EIO
-        return false
+        ubyte i
+        for i in 0 to 3
+            ip4[i] = zm_ip[i]
+        errno = EOK
+        return true
+    }
+
+    ; the dotted address in zm_info into zm_ip
+    sub parse_ip() -> bool {
+        uword p = zm_info
+        ubyte i
+        for i in 0 to 3 {
+            uword v = 0
+            ubyte digits = 0
+            while @(p) >= iso:'0' and @(p) <= iso:'9' {
+                v = v * 10 + (@(p) - iso:'0')
+                p++
+                digits++
+            }
+            if digits == 0 or v > 255 or (i < 3 and @(p) != iso:'.')
+                return false
+            zm_ip[i] = lsb(v)
+            p++
+        }
+        return true
     }
 
     sub bind(ubyte fd, uword port) -> bool {
@@ -442,6 +506,12 @@ socket {
         return true
     }
 
+    ; an XON's answer, read in one go (socket_uart.burst(): nothing holds
+    ; the modem back, and at the higher speeds the FIFO fills in a few
+    ; hundred cycles)
+    ubyte[256] zm_buf
+    ubyte zm_buf_n
+
     ; Ask for one packet (XON), if every open connection has room for a
     ; whole one; take it into its connection's ring.  "NO CARRIER id"
     ; lines before it mark connections closed.
@@ -457,27 +527,69 @@ socket {
         }
         if not any
             return
-        socket_uart.put(ZM_XON)
+        ; the XON and the whole answer in one go, interrupts off
         zm_xons++
+        zm_buf_n = socket_uart.xon_answer(&zm_buf)
+        if zm_buf_n == 0 {
+            zm_noanswer++
+            return
+        }
+        ubyte i = 0
         repeat {
-            if not read_line(6) {
-                zm_noanswer++
-                return
+            ; the next line, from i up to its LF, into zm_line
+            ubyte j = i
+            repeat {
+                if j >= zm_buf_n and not more(255, true) {
+                    zm_noanswer++
+                    return
+                }
+                if zm_buf[j] == 10
+                    break
+                j++
+                if j == 255
+                    return                      ; no line end: give up
             }
-            if zm_line[0] == iso:'[' {
-                take_packet()
-                return
+            zm_line_n = 0
+            while i < j {
+                if zm_buf[i] != 13 and zm_line_n < len(zm_line) - 1 {
+                    zm_line[zm_line_n] = zm_buf[i]
+                    zm_line_n++
+                }
+                i++
             }
-            if starts(iso:"NO CARRIER") {
-                s = slot_of(line_number(10))
-                if s != $ff
-                    zm_closed[s] = true
+            zm_line[zm_line_n] = 0
+            i = j + 1
+            if zm_line_n != 0 {
+                if zm_line[0] == iso:'[' {
+                    take_packet(i)
+                    return
+                }
+                if starts(iso:"NO CARRIER") {
+                    s = slot_of(line_number(10))
+                    if s != $ff
+                        zm_closed[s] = true
+                }
             }
         }
     }
 
-    ; the packet whose header is in zm_line: "[ id size crc8 ]"
-    sub take_packet() {
+    ; more of the answer into zm_buf: up to `limit` bytes in all, or (to_lf)
+    ; to the end of a line; false when none comes (or the buffer is full)
+    sub more(ubyte limit, bool to_lf) -> bool {
+        if zm_buf_n >= limit
+            return false
+        uword t0 = cbm.RDTIM16()
+        while not socket_uart.can_read() {
+            if cbm.RDTIM16() - t0 > 6
+                return false
+        }
+        zm_buf_n = socket_uart.burst(&zm_buf, zm_buf_n, limit, to_lf)
+        return true
+    }
+
+    ; the packet whose header is in zm_line ("[ id size crc8 ]"); its
+    ; bytes start at zm_buf[at]
+    sub take_packet(ubyte at) {
         ubyte i = 1
         uword id = number_at(&i)
         uword size = number_at(&i)
@@ -486,45 +598,46 @@ socket {
             return
         }
         zm_packets++
-        ubyte s = slot_of(id)
-        uword ring = zm_rings + (s as uword) * ZM_RING
-        uword head = 0
-        if s != $ff
-            head = zm_head[s]
-        repeat size {
-            ; read in one go: nothing holds the modem back
-            uword t0 = cbm.RDTIM16()
-            while not socket_uart.can_read() {
-                if cbm.RDTIM16() - t0 > 10 {
-                    if s != $ff
-                        zm_head[s] = head
-                    return
-                }
-            }
-            ubyte b = socket_uart.get()
-            if s != $ff {
-                ring[head] = b
-                head = (head + 1) & (ZM_RING - 1)
-            } else
-                zm_dropped++
+        uword want = (at as uword) + size
+        if want > 255
+            want = 255
+        while want > zm_buf_n {
+            if not more(lsb(want), false)
+                break
         }
-        if s != $ff
-            zm_head[s] = head
+        if (at as uword) + size > zm_buf_n
+            size = zm_buf_n - at                ; cut short: keep what came
+        ubyte s = slot_of(id)
+        if s == $ff {
+            zm_dropped += size
+            return
+        }
+        uword ring = zm_rings + (s as uword) * ZM_RING
+        uword head = zm_head[s]
+        repeat size {
+            ring[head] = zm_buf[at]
+            head = (head + 1) & (ZM_RING - 1)
+            at++
+        }
+        zm_head[s] = head
     }
 
     ; ------------------------------------------------------------------
     ; the modem's command line
     ; ------------------------------------------------------------------
 
-    ; is there a ZiModem at this UART?  (^C, then AT must answer OK)
+    ; is there a ZiModem at this UART, at any speed?  (^C, then AT must
+    ; answer OK.)  It is left at 115200.
     sub try_modem(uword at) -> bool {
         if not socket_uart.init(at, ZM_BAUD)
             return false
         ; not trusting CTS yet: an earlier program may have left ATF3 on
         socket_uart.auto_flow(false)
-        socket_uart.put(3)
-        drain(10)
-        return command(iso:"AT", 30) == R_OK
+        if not find_speed()
+            return false
+        if zm_speed != 0
+            return set_speed(0)
+        return true
     }
 
     ; throw away what the modem sends for `wait` jiffies

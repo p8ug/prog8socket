@@ -41,6 +41,7 @@ socket_uart {
     const ubyte LSR_DR = %00000001          ; data ready
     const ubyte LSR_OE = %00000010          ; overrun: bytes were lost
     const ubyte LSR_THRE = %00100000        ; room to transmit
+    const ubyte LSR_TEMT = %01000000        ; everything sent, to the last bit
     const ubyte MSR_CTS = %00010000         ; the other side lets us send
 
     const ubyte MCR_AUTO = $27              ; DTR, RTS, OUT1, auto RTS/CTS
@@ -131,6 +132,196 @@ socket_uart {
         overruns = 0
         stalls = 0
         return true
+    }
+
+    ; wait until everything put() gave is on the wire (at most a jiffy or
+    ; two), e.g. before a new speed
+    sub flush() {
+        uword t0 = cbm.RDTIM16()
+        while reg(LSR) & LSR_TEMT == 0 {
+            if cbm.RDTIM16() - t0 > 2
+                return
+        }
+    }
+
+    ; a new speed (divisor), the rest as init() left it
+    sub set_divisor(uword divisor) {
+        ubyte line = reg(LCR)
+        set_reg(LCR, line | $80)            ; DLAB
+        set_reg(DLL, lsb(divisor))
+        set_reg(DLM, msb(divisor))
+        set_reg(LCR, line)
+    }
+
+    ; Read bytes into buf from position `count` on, as fast as they come,
+    ; until the count reaches `limit`, or (to_lf) a line feed came, or none
+    ; comes for about 2 ms; returns the new count.  Interrupts are off
+    ; meanwhile: at 460800 baud and up the 16 byte FIFO fills before the
+    ; KERNAL's interrupt is done.  About 40 cycles a byte, so 921600 baud
+    ; (88 cycles a byte at 8 MHz) keeps up.  Overruns are counted.
+    asmsub burst(uword buf @R0, ubyte count @Y, ubyte limit @X, bool to_lf @Pc) clobbers(A, X) -> ubyte @Y {
+        %asm {{
+            lda  #0
+            rol  a                  ; to_lf (carry)
+            sta  cx16.r3H
+            stx  cx16.r3L
+            php
+            sei
+            lda  p8v_base           ; R1 = the line status register
+            clc
+            adc  #5
+            sta  cx16.r1
+            lda  p8v_base+1
+            adc  #0
+            sta  cx16.r1+1
+            cpy  cx16.r3L
+            beq  _done
+_next       lda  #5                 ; quiet: 5 x 256 polls (~2 ms at 8 MHz)
+            sta  cx16.r2L
+            ldx  #0
+_poll       lda  (cx16.r1)
+            bit  #%00000010         ; overrun?
+            bne  _overrun
+_status     lsr  a                  ; data ready -> carry
+            bcs  _byte
+            dex
+            bne  _poll
+            dec  cx16.r2L
+            bne  _poll
+_done       plp
+            rts
+_byte       lda  (p8v_base)         ; the byte (register 0)
+            sta  (cx16.r0),y
+            iny
+            cpy  cx16.r3L
+            beq  _done
+            cmp  #10
+            bne  _next
+            ldx  cx16.r3H
+            beq  _next
+            bra  _done
+_overrun    inc  p8v_overruns
+            bne  _status
+            inc  p8v_overruns+1
+            bra  _status
+        }}
+    }
+
+    ; For ZiModem: send an XON and read the answer in one go, with
+    ; interrupts off from before the XON (the X16's interrupt, reading the
+    ; keyboard over I2C, can take longer than the 16 byte FIFO lasts at the
+    ; higher speeds): lines up to one that starts with '[', a packet
+    ; header "[ id size crc8 ]", then exactly size bytes.  Waits about
+    ; 20 ms for the first byte, stops when none comes for about 2 ms or buf
+    ; holds 255.  Returns the count (0: no answer).  The size is parsed here
+    ; (about 150 cycles: the FIFO's 16 bytes last 1400 at 921600 baud).
+    asmsub xon_answer(uword buf @R0) clobbers(A, X) -> ubyte @Y {
+        %asm {{
+            php
+            sei
+            lda  p8v_base           ; R1 = the line status register
+            clc
+            adc  #5
+            sta  cx16.r1
+            lda  p8v_base+1
+            adc  #0
+            sta  cx16.r1+1
+-           lda  (cx16.r1)          ; room to send?
+            and  #%00100000
+            beq  -
+            lda  #$11               ; XON
+            sta  (p8v_base)
+            ldy  #0
+            sty  cx16.r3L           ; where the current line starts
+            lda  #255
+            sta  cx16.r3H           ; stop at this count (255: no header yet)
+            lda  #40                ; the first byte: 40 x 256 polls (~20 ms)
+            sta  cx16.r2L
+            ldx  #0
+            bra  _poll
+_next       lda  #5                 ; quiet: 5 x 256 polls (~2 ms at 8 MHz)
+            sta  cx16.r2L
+            ldx  #0
+_poll       lda  (cx16.r1)
+            bit  #%00000010         ; overrun?
+            bne  _overrun
+_status     lsr  a                  ; data ready -> carry
+            bcs  _byte
+            dex
+            bne  _poll
+            dec  cx16.r2L
+            bne  _poll
+_done       plp
+            rts
+_byte       lda  (p8v_base)         ; the byte (register 0)
+            sta  (cx16.r0),y
+            iny
+            cpy  cx16.r3H
+            beq  _done              ; the packet is complete (or buf is full)
+            cmp  #10
+            bne  _next
+            ldx  cx16.r3H           ; a line ended: in a packet's bytes?
+            cpx  #255
+            bne  _next
+            sty  cx16.r4L           ; the count
+            ldy  cx16.r3L
+            lda  (cx16.r0),y
+            cmp  #'['
+            bne  _otherline
+            iny                     ; "[ id size crc8 ]": skip to size
+            jsr  _spaces
+            jsr  _digits
+            jsr  _spaces
+            stz  cx16.r4H           ; size
+_size       lda  (cx16.r0),y
+            sec
+            sbc  #'0'
+            cmp  #10
+            bcs  _gotsize
+            sta  cx16.r5H
+            lda  cx16.r4H           ; size * 10 + digit
+            asl  a
+            sta  cx16.r5L
+            asl  a
+            asl  a
+            clc
+            adc  cx16.r5L
+            adc  cx16.r5H
+            sta  cx16.r4H
+            iny
+            bra  _size
+_gotsize    ldy  cx16.r4L
+            lda  cx16.r4L
+            clc
+            adc  cx16.r4H
+            bcc  +
+            lda  #255               ; more than buf holds: stop when full
++           sta  cx16.r3H
+            cpy  cx16.r3H
+            beq  _done              ; an empty packet
+            bra  _next
+_otherline  ldy  cx16.r4L           ; NO CARRIER etc.: the next line
+            sty  cx16.r3L
+            bra  _next
+_overrun    inc  p8v_overruns
+            bne  _status
+            inc  p8v_overruns+1
+            bra  _status
+_spaces     lda  (cx16.r0),y
+            cmp  #' '
+            bne  +
+            iny
+            bra  _spaces
++           rts
+_digits     lda  (cx16.r0),y
+            sec
+            sbc  #'0'
+            cmp  #10
+            bcs  +
+            iny
+            bra  _digits
++           rts
+        }}
     }
 
     ; automatic RTS/CTS on (the default), or off: RTS stays on and CTS is

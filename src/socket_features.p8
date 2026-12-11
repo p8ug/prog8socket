@@ -33,4 +33,10 @@ socket_features {
     ; (Calypso) so is the driver's 1491 byte datagram buffer.  For programs
     ; that use only TCP.
     const bool UDP = true
+
+    ; ZiModem (the X16 serial / WiFi card): the serial speed init() asks
+    ; the modem for, from the 115200 baud it starts at: 0 115200, 1 230400,
+    ; 2 460800, 3 921600.  If the modem does not answer at that speed the
+    ; driver stays at 115200 (driver_info() names the speed in use).
+    const ubyte ZIMODEM_SPEED = 0
 }
