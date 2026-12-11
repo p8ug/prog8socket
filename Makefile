@@ -43,6 +43,8 @@ PCCCHECK=prog8c
 PCCARGSC64=-srcdirs build/gen:demo:demo/c64:src:src/c64 -asmlist -target c64
 PCCARGSC128=-srcdirs build/gen:demo:demo/c128:src:src/c128 -asmlist -target c128
 PCCARGSCX16=-srcdirs build/gen:demo:demo/cx16:src:src/cx16 -asmlist -target cx16
+# the X16 with ZiModem (the serial / WiFi card) in place of the Calypso
+PCCARGSCX16ZI=-srcdirs build/gen:demo:demo/cx16zi:demo/cx16:src:src/cx16 -asmlist -target cx16
 
 # address of the host running tools/nettestd.py, built into nettest/main
 SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | cut -d' ' -f1)
@@ -50,7 +52,7 @@ PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
 PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg
-PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg
+PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
 LIBSRCS	+= src/socket_features.p8
@@ -79,6 +81,9 @@ build/%c64.prg: demo/%.p8 $(SRCSC64) | build
 build/%cx16.prg: demo/%.p8 $(SRCSCX16) | build
 	$(PCC) $(PCCARGSCX16) -o $@ $<
 
+build/%cx16zi.prg: demo/%.p8 $(SRCSCX16) $(wildcard demo/cx16zi/*.p8) | build
+	$(PCC) $(PCCARGSCX16ZI) -o $@ $<
+
 # syntax / semantic check of every program with both compilers
 # ("condition is always true/false" is left out: the feature switches in
 # socket_features.p8 and MAX_RECV are constants on purpose, so the code they
@@ -94,6 +99,14 @@ check: $(CONFIG)
 				|| { cat build/check.log; exit 1; }; \
 			grep -h "WARN\|ERROR" build/check.log | grep -v "condition is always \(true\|false\)" || true; \
 		}; \
+	done
+	@# the X16 with ZiModem (demo/cx16zi before demo/cx16 and src/cx16)
+	@for p in nettest soak nk; do \
+		echo "check $$p (cx16 zimodem)"; \
+		$(PCC) -check -srcdirs build/gen:demo:demo/cx16zi:demo/cx16:src:src/cx16 -target cx16 demo/$$p.p8 || exit 1; \
+		$(PCCCHECK) -check -quiet -srcdirs build/gen:demo:demo/cx16zi:demo/cx16:src:src/cx16 -target cx16 demo/$$p.p8 > build/check.log 2>&1 \
+			|| { cat build/check.log; exit 1; }; \
+		grep -h "WARN\|ERROR" build/check.log | grep -v "condition is always \(true\|false\)" || true; \
 	done
 	@# p8p8 only (%overlay): prog8c has no overlays
 	@for p in ovltest nettestovl nettestovl2 xmemtest xmemtestovl; do \
