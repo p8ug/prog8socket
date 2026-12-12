@@ -53,7 +53,7 @@ the sending side).
 ### Seen on the card (2026-12-10, `demo/ziprobe.p8`)
 
 ZiModem v4.0.2, the X16 build (`ATI5` starts with `X16:`), 115200 baud.
-A card's address is set by jumpers and an X16 may have several: the scan
+A card's address is set by a DIP switch and an X16 may have several: the scan
 on this machine found UARTs at `$9F60`, `$9F68`, `$9F80` and `$9F88`,
 and only `$9F80` answered `AT` with `OK`, so that is the modem.
 
@@ -117,6 +117,38 @@ A Prog8 trap found on the way: `"\n"` is encoded as CR (13) even in an
 The other mode, `ATD"host:port"`, is one connection in stream mode: raw
 bytes both ways, `+++` (or DTR, with `S63`) to leave.  That is what
 x16net does (one socket, no framing, DCD for the connection state).
+
+## The card
+
+From Texelec's store page (the only documentation of the card) and the
+TL16C2550 datasheet (TI SLWS161E):
+
+- Two UARTs of a TL16C2550, 16550 compatible with a 16 byte FIFO, on a
+  14.7456 MHz crystal: the divisor is 921600 / baud (96 for 9600, 3072
+  for 300), 921600 the highest speed.  Port 1 is the ESP32 (ZiModem,
+  115200 with RTS/CTS out of the box), port 2 (8 bytes on) a 9 pin
+  RS-232 port with all the handshake lines.
+- The address is set by a DIP switch, one of ten I/O ranges: IO7 low
+  (`$9FE0`-`$9FEF`) by default; the maker suggests IO7 high (`$9FF0`)
+  for a second card.  But the X16's memory map ("X16 Reference - 08 -
+  Memory Map") recommends IO7 for cartridges that need MMIO, and that
+  expansion cards take it last: so we set the card to another range
+  (IO4, `$9F80`, on the test machine).  The driver searches every range.  The I/O area runs at 2 MHz, fast enough for the
+  UART at its top speed.
+- A jumper sends the card's interrupt to IRQ (default) or NMI.  Cards
+  sold before October 2024 have a fault there (and in the riser of the
+  Lazer3D case), and Texelec replaces them free of charge.  The driver
+  polls and does not use the line.
+- **Option pin A** (OPA, from the UART to the ESP32): low forces ZiModem
+  back to command mode while it is connected (stream mode), high lets
+  it be; ROMTERM sets it high.  Option pin B is wired but unused.  OPA
+  is the UART's OP output for port 1, set by MCR bit 3 (OUT2): bit 3 on
+  pulls OPA low and also lets the INT output drive the interrupt line,
+  bit 3 off leaves OPA high and INT in its high-impedance state
+  (datasheet, MCR).  The driver's MCR values (`$27`, `$03`) have bit 3
+  off, so OPA stays high.  For stream mode (phase 5) OPA is a way back
+  to command mode without `+++` and its guard times: set bit 3 with the
+  UART's interrupts still off in IER.
 
 ## Layers
 
@@ -267,12 +299,18 @@ small terminal for trying more by hand.  What it should settle:
    style modem with ZiModem.
 5. Stream mode as a feature switch (`socket_features.ZIMODEM_STREAM`):
    one socket over `ATD`, raw bytes, the connection state from DCD (as
-   x16net does).  For ZiModem-style modems whose command-mode packets
+   x16net does), back to command mode by OPA (see [the card](#the-card)).  For ZiModem-style modems whose command-mode packets
    misbehave, and plain Hayes modems.  With it on, `MAX_CONNECTIONS` is
    1 and the packet code is left out.
 
 ## References
 
+- Texelec's store page for the X16 serial card: address, jumpers, option
+  pins, the crystal
+- X16 memory map (IO7 for cartridges):
+  <https://github.com/X16Community/x16-docs/blob/master/X16%20Reference%20-%2008%20-%20Memory%20Map.md>
+- TL16C2550 datasheet: <https://www.ti.com/lit/ds/symlink/tl16c2550.pdf>
+  (SLWS161E)
 - ZiModem: <https://github.com/bozimmerman/Zimodem> (`README`, `zimodem/zcommand.ino`)
 - x16net (Brett): <https://github.com/retrodores/x16net>, MIT; one stream
   over `ATD`, its own ABI at `$8000`, and an adapter for Calypso `net.bin`

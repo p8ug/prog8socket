@@ -210,9 +210,19 @@ about ZiModem on the way: [serial design](serial-design.md).
   before `init()` to use that one.  Left at 0, `init()` tries each UART
   from `$9F60` to `$9FF8` (`$9FB0`-`$9FBF` left out) and takes the first
   that answers `AT` with `OK`, at any speed.  A card's address is set by
-  jumpers (`$9FE0` by default) and an X16 may have several cards: set
-  `base` to choose.  A UART with no modem behind it (e.g. a MIDI card's)
+  a DIP switch, one of ten I/O ranges: `$9FE0` (IO7 low) by default.
+  The X16 memory map asks expansion cards to leave IO7 to cartridges
+  (the last range a card should take), so move the card to another
+  range, e.g. IO4 (`$9F80`), as on our test machine.  Port 1
+  is the ESP32, port 2 (8 bytes on) the 9 pin RS-232 port.  An X16 may
+  have several cards: set `base` to choose.  A UART with no modem behind it (e.g. a MIDI card's)
   costs about 4 seconds of `init()`; `base` skips the search.
+- **Interrupts:** the driver polls, so the card's IRQ/NMI jumper does
+  not matter: it leaves the UART's interrupts off, and MCR bit 3 off,
+  which keeps the card's interrupt output in its high-impedance state.
+  Cards sold before October 2024 have an IRQ/NMI fault, and Texelec
+  replaces them free of charge; the polled driver does not use that
+  line.
 - **Speed:** `init()` finds the modem at any speed from 300 to 921600
   baud, sets it up at 115200, then switches to the speed of
   `socket_features.ZIMODEM_SPEED` (default 230400, see [feature

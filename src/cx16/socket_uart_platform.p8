@@ -3,8 +3,9 @@
 ; transport under a serial network driver (docs/serial-design.md).
 ;
 ; A card has two UARTs: port 1 wired to its ESP32 (ZiModem), port 2 (8
-; bytes on) to the 9 pin RS-232 port.  Its address is set by jumpers
-; ($9FE0 by default), and an X16 may have several cards.  Set base to
+; bytes on) to the 9 pin RS-232 port.  Its address is set by a DIP switch
+; ($9FE0 by default, but IO7 is best left to cartridges), and an X16 may
+; have several cards.  Set base to
 ; the UART to use, or leave it 0 and let the driver find one (find()).
 ;
 ; Polled, no interrupts: the 16 byte receive FIFO and the UART's
@@ -44,6 +45,8 @@ socket_uart {
     const ubyte LSR_TEMT = %01000000        ; everything sent, to the last bit
     const ubyte MSR_CTS = %00010000         ; the other side lets us send
 
+    ; MCR bit 3 (OUT2) stays off in both: it would pull the card's option
+    ; pin A low (ZiModem back to command mode) and enable the INT output
     const ubyte MCR_AUTO = $27              ; DTR, RTS, OUT1, auto RTS/CTS
     const ubyte MCR_MANUAL = $03            ; DTR, RTS on; CTS not looked at
 
