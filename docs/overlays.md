@@ -106,7 +106,8 @@ a second):
 | bench bidir 16k | 63421 | 63421 | 56173 |
 | main program | 22889 | 20833 | 18574 |
 
-With only the hardware layer in an overlay there is no measurable cost.
+With only the hardware layer in an overlay (`%overlay 1, socket_uci_hw`)
+there is no measurable cost, and it saves about 2 KB of main memory.
 Splitting the library over two overlays costs up to a third of the
 throughput, because nearly every call goes from one overlay to the other.
 

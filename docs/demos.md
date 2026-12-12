@@ -67,6 +67,22 @@ plays from a pipe (an MP4 with its index at the start, like YouTube's
 format 18, which `-o -` picks).  When streamd stops before the video ends
 (`--frames`), yt-dlp ends with "Broken pipe".
 
+By hand, through the Ultimate's REST API (`C64U_HOST` is its address):
+
+- Run a program:
+  `curl -X POST --data-binary @build/nettestc64.prg http://$C64U_HOST/v1/runners:run_prg`
+- Mount a disk image (for example one with a program's overlays, made
+  with `c1541`) on drive A (device 8), then wait about 3 s before running:
+  `curl -X POST --data-binary @disk.d64 "http://$C64U_HOST/v1/drives/a:mount?type=d64&mode=readonly"`
+- Turbo: `PUT /v1/configs/U64%20Specific%20Settings/Turbo%20Control?value=Off`
+  (or `Manual`) and `.../CPU%20Speed?value=64`.  Values under 10 are
+  padded with a space: `value=%208`.
+- After `run_prg` the program runs at 1 MHz for about 2.4 s before the
+  turbo takes effect: leave that out of timings.
+- The first run of a Python server (`nettestd.py`, `streamd.py`) makes
+  macOS ask whether it may accept connections; until that is answered
+  the C64's connections stall.
+
 On the X16 (Calypso), with `nettestd.py` running on the host:
 
 ```

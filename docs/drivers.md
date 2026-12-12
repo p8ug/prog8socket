@@ -102,6 +102,18 @@ cartridge, through the Ultimate Command Interface at `$DF1C`.
   until a reset.  Close sockets on every way out (`defer
   socket.close_all()`); socket tracking cleans up after programs that do
   not.
+- The firmware reuses handle numbers: a new socket may get the handle of
+  one just closed.  The driver takes care of it; it matters when reading
+  logs.
+- An empty read takes about 40 ms (firmware 1.2.1).  A loop that waits
+  for data must count time with the jiffy clock (`cbm.RDTIM16()`), never
+  reads.
+- A new connection is slow for its first second or two.
+- On WiFi, TCP stalls for 1.2-1.9 s about once or twice a minute (a C64
+  Ultimate, 2026-12): timeouts must be several seconds, not one.
+- Throughput (nettest, 32 KB, the library in main memory): about 32 KB/s
+  down and 40 KB/s up at 1 MHz; about 245-270 KB/s down and 390 KB/s up
+  at 64 MHz.
 
 ### Socket tracking
 
