@@ -36,9 +36,13 @@ socket_features {
 
     ; ZiModem (the X16 serial / WiFi card): the serial speed init() asks
     ; the modem for once it has found it (at any speed from 300 baud up):
-    ; 0 115200, 1 230400, 2 460800, 3 921600.  230400 has passed a 10
+    ; 0 115200, 1 230400, 2 460800, 3 921600.  230400 has passed a 30
     ; minute soak; 460800 and up lose a command reply now and then.  If the
     ; modem does not answer at that speed the driver looks for it again
     ; (driver_info() names the speed in use).  Not written to the modem.
     const ubyte ZIMODEM_SPEED = 1
+
+    ; ZiModem: connections open at once, 1 to 4.  Each has a 512 byte
+    ; receive ring in main memory, so each one less saves 512 bytes.
+    const ubyte ZIMODEM_SOCKETS = 4
 }

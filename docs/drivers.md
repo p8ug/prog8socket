@@ -252,9 +252,13 @@ about ZiModem on the way: [serial design](serial-design.md).
   up to about 20 ms waiting for the first byte, to its last byte (6 ms
   for 127 bytes at 230400).  Programs that need every frame's interrupt
   (music, raster effects) may notice.
-- About 2 KB of receive rings (a `memory()` slab) and a 256 byte packet
-  buffer, all in main RAM: no RAM bank is used, so overlays and xmem
-  are no concern.
+- A 512 byte receive ring per connection (2 KB for the default 4, in a
+  `memory()` slab) and a 256 byte packet buffer, all in main RAM: no RAM
+  bank is used, so overlays and xmem are no concern.
+  `socket_features.ZIMODEM_SOCKETS` sets the number of connections (1 to
+  4): each one less saves 512 bytes.  With 2, nettest passes but for
+  "multi 4", which needs 2 sockets beside its log connection and is
+  skipped (2026-12-12, with a 5 minute soak).
 - `driver_stats()`: `pk` packets, `xon` packet requests, `ovr` UART
   overruns, `drop` bytes for no open connection, `rsync` times the
   command line was brought back in step, `stall` bytes the UART could not
@@ -279,6 +283,7 @@ a switch that is off is left out of the program:
 | `TRACK_SOCKETS` | `true` | [Socket tracking](#socket-tracking) (UCI only) |
 | `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and the driver's reply buffer is 580 bytes smaller |
 | `UDP` | `true` | `SOCK_DGRAM` sockets.  Off: `connect()` and `bind()` of one fail with `EOPNOTSUPP` and the UDP code is left out; with the Calypso driver so is its 1491 byte datagram buffer (for programs that use only TCP) |
+| `ZIMODEM_SOCKETS` | `4` | Connections the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card) can have open at once (`MAX_CONNECTIONS`), 1 to 4.  Each has a 512 byte receive ring in main memory: 2 saves 1 KB |
 | `ZIMODEM_SPEED` | `1` | The serial speed of the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card): 0 115200, 1 230400, 2 460800, 3 921600 baud.  230400 has passed a 30 minute soak; 460800 and up are faster but lose a command reply now and then |
 
 To change one, copy `socket_features.p8` (keeping the block name and every

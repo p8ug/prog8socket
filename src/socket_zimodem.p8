@@ -39,8 +39,9 @@ socket {
 
     str driver_name = "zimodem"
 
-    ; connections open at once (each has a ZM_RING byte receive ring)
-    const ubyte MAX_CONNECTIONS = 4
+    ; connections open at once (each has a ZM_RING byte receive ring):
+    ; socket_features.ZIMODEM_SOCKETS, 1 to 4
+    const ubyte MAX_CONNECTIONS = socket_features.ZIMODEM_SOCKETS
     ; a connection's receive ring: what may wait unread on one socket while
     ; the program reads another (power of 2)
     const uword ZM_RING = 512
