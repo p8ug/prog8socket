@@ -252,9 +252,10 @@ about ZiModem on the way: [serial design](serial-design.md).
   design](serial-design.md)), `none` requests without an answer.  `ovr`,
   `drop`, `rsync` and `stall` should stay 0.
 - The packets' checksum (crc8) is not checked yet.
-- Tested on an X16 (2026-12-11): nettest 24 pass, 0 fail, 12 skip (UDP,
-  half-close, listen) at every speed.  At 230400 about 10.8 KB/s down,
-  14.4 KB/s up; a 10 minute soak without a failure.  460800 and 921600
+- Tested on an X16 (2026-12-11 and 12): nettest 24 pass, 0 fail, 12 skip
+  (UDP, half-close, listen) at every speed.  At 230400 about 10.8 KB/s
+  down, 14.4 KB/s up; a 30 minute soak (20404 cycles) without a failure.
+  460800 and 921600
   pass nettest (13 KB/s down, 20-26 KB/s up) but lose a command reply
   about once in 4000 soak cycles.
 
@@ -268,7 +269,7 @@ a switch that is off is left out of the program:
 | `TRACK_SOCKETS` | `true` | [Socket tracking](#socket-tracking) (UCI only) |
 | `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and the driver's reply buffer is 580 bytes smaller |
 | `UDP` | `true` | `SOCK_DGRAM` sockets.  Off: `connect()` and `bind()` of one fail with `EOPNOTSUPP` and the UDP code is left out; with the Calypso driver so is its 1491 byte datagram buffer (for programs that use only TCP) |
-| `ZIMODEM_SPEED` | `1` | The serial speed of the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card): 0 115200, 1 230400, 2 460800, 3 921600 baud.  230400 has passed a 10 minute soak; 460800 and up are faster but lose a command reply now and then |
+| `ZIMODEM_SPEED` | `1` | The serial speed of the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card): 0 115200, 1 230400, 2 460800, 3 921600 baud.  230400 has passed a 30 minute soak; 460800 and up are faster but lose a command reply now and then |
 
 To change one, copy `socket_features.p8` (keeping the block name and every
 constant) into a directory of the program that comes before the library's
