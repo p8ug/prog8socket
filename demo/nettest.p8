@@ -1409,6 +1409,12 @@ main {
             det(", bad data")
             return FAIL
         }
+        if socket.MAX_RECV >= SIZE and nettest_platform.read_limit() < SIZE {
+            ; the firmware takes smaller reads only (Ultimate 3.14e)
+            det(", reads limited to ")
+            detn(nettest_platform.read_limit())
+            return SKIP
+        }
         if socket.MAX_RECV >= SIZE {
             if n == SIZE and not cut
                 return PASS

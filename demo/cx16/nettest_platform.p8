@@ -15,4 +15,9 @@ nettest_platform {
     ; up no names there (the test then skips); true only for a build with
     ; socket.allow_names_old_fw set
     const bool SKIP_BAD_HOST = false
+
+    ; the most one recv() reads now (MAX_RECV on the X16's drivers)
+    sub read_limit() -> uword {
+        return socket.MAX_RECV
+    }
 }

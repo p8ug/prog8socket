@@ -99,7 +99,9 @@ socket_uci_hw {
     ; block, the request that fits it with its 2 byte header and the margin
     ; ultimate_lib.c uses.
     const uword FIRMWARE_MAX_READ = 1472
-    const uword MAX_READ        = if socket_features.BIG_READS FIRMWARE_MAX_READ else DATA_QUEUE_SZ - 4
+    ; the most one reply block holds: all that older firmware reads at once
+    const uword ONE_BLOCK_READ  = DATA_QUEUE_SZ - 4
+    const uword MAX_READ        = if socket_features.BIG_READS FIRMWARE_MAX_READ else ONE_BLOCK_READ
 
     ; status codes that are not the firmware's
     const ubyte STATUS_PROTOCOL = $fd   ; interface would not take the command

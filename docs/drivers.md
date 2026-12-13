@@ -87,6 +87,19 @@ cartridge, through the Ultimate Command Interface at `$DF1C`.
   for one read (in two reply blocks); 892 (one block) with
   `socket_features.BIG_READS` off.  A UDP datagram of up to 1472 bytes,
   the largest that needs no IP fragments, arrives whole.
+- Firmware that takes no more than one block per read (the Ultimate 64
+  Elite's 3.14e refuses a larger one as an invalid argument): the first
+  read over 892 bytes that is refused makes the driver ask for 892 from
+  then on (`socket.max_read`), and it reads again, so a program sees
+  nothing but the smaller reads.  A datagram over 892 bytes is then cut
+  off, and 3.14e does not say so (no `EMSGSIZE`; it does not report a
+  cut datagram at any size).  Tested on an Ultimate 64 Elite, firmware
+  3.14e, at 1 MHz (2026-12-12): nettest 32 pass, 0 fail, 4 skip ("udp
+  1472 whole" skips when reads are limited); a 5 minute soak without a
+  failure.  Firmware 3.15a takes 1472 byte reads and reports a cut
+  datagram: nettest 33 pass, 0 fail, 3 skip, and a 5 minute soak without
+  a failure (the same Elite, 2026-12-12), as does the C64 Ultimate's
+  1.2.1.
 - The firmware resolves host names itself during `connect()`.
 - UDP `bind()` needs firmware with `OPEN_UDP_LOCAL`; elsewhere `connect()`
   fails with `EOPNOTSUPP`.  `connect(fd, "0.0.0.0", port)` on a bound socket
@@ -281,7 +294,7 @@ a switch that is off is left out of the program:
 | Switch | Default | Effect |
 |--------|---------|--------|
 | `TRACK_SOCKETS` | `true` | [Socket tracking](#socket-tracking) (UCI only) |
-| `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and the driver's reply buffer is 580 bytes smaller |
+| `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only; 892 on firmware that refuses more).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and the driver's reply buffer is 580 bytes smaller |
 | `UDP` | `true` | `SOCK_DGRAM` sockets.  Off: `connect()` and `bind()` of one fail with `EOPNOTSUPP` and the UDP code is left out; with the Calypso driver so is its 1491 byte datagram buffer (for programs that use only TCP) |
 | `ZIMODEM_SOCKETS` | `4` | Connections the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card) can have open at once (`MAX_CONNECTIONS`), 1 to 4.  Each has a 512 byte receive ring in main memory: 2 saves 1 KB |
 | `ZIMODEM_SPEED` | `1` | The serial speed of the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card): 0 115200, 1 230400, 2 460800, 3 921600 baud.  230400 has passed a 30 minute soak; 460800 and up are faster but lose a command reply now and then |

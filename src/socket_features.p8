@@ -25,7 +25,9 @@ socket_features {
     ; datagram of up to 1472 bytes then arrives whole.  Off: MAX_RECV is 892
     ; (one reply block), a longer datagram is cut off (EMSGSIZE), and the
     ; driver's reply buffer is about 580 bytes smaller.  Buffers that are
-    ; passed to recv() with size MAX_RECV must hold MAX_RECV bytes.
+    ; passed to recv() with size MAX_RECV must hold MAX_RECV bytes.  On
+    ; firmware that refuses reads over 892 bytes (3.14e) the driver falls
+    ; back to 892 by itself (socket.max_read).
     const bool BIG_READS = true
 
     ; UDP (SOCK_DGRAM sockets).  Off: connect() and bind() of a SOCK_DGRAM

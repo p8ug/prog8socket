@@ -40,6 +40,10 @@ socket {
     ; largest single send() / recv()
     const uword MAX_SEND = socket_uci_hw.MAX_WRITE
     const uword MAX_RECV = socket_uci_hw.MAX_READ
+    ; what one recv() asks the firmware for: MAX_RECV, or one reply block
+    ; (892) once the firmware has refused a larger read (Ultimate firmware
+    ; 3.14e takes only 892; 1.2.1 takes 1472)
+    uword max_read = MAX_RECV
     ; connections open at once: the socket table (the firmware has about 10)
     const ubyte MAX_CONNECTIONS = MAX_SOCKETS
 
@@ -206,13 +210,22 @@ socket {
             errno = ENOTCONN
             return SOCKET_ERROR
         }
-        if size > MAX_RECV
-            size = MAX_RECV
+        if size > max_read
+            size = max_read
         if size == 0 {
             errno = EINVAL
             return SOCKET_ERROR
         }
         uword n = socket_uci_hw.read_socket_into(sock_handle[fd], buf, size)
+        if socket_features.BIG_READS and size > socket_uci_hw.ONE_BLOCK_READ
+                and (socket_uci_hw.status_code == socket_uci_hw.S_INVALID
+                     or socket_uci_hw.status_code == socket_uci_hw.S_OUT_OF_RANGE) {
+            ; the firmware takes no more than one reply block: from now on
+            ; ask for that much, and this read again
+            max_read = socket_uci_hw.ONE_BLOCK_READ
+            size = max_read
+            n = socket_uci_hw.read_socket_into(sock_handle[fd], buf, size)
+        }
         when socket_uci_hw.status_code {
             socket_uci_hw.S_OK, socket_uci_hw.S_TRUNCATED -> {
                 if n == $ffff {

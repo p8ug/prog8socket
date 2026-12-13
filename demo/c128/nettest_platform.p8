@@ -10,4 +10,10 @@ nettest_platform {
     const bool FILE_LOG = false
     str FILE_NAME = "socket.txt"
     const bool SKIP_BAD_HOST = false
+
+    ; the most one recv() reads now: less than MAX_RECV on firmware that
+    ; refuses big reads (the driver falls back to one reply block)
+    sub read_limit() -> uword {
+        return socket.max_read
+    }
 }
