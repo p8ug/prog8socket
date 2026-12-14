@@ -351,7 +351,8 @@ and in `tcp_send_alarm_handler` an error ends the write with a
 
 nettest in VICE with both fixed: 23 pass, 13 skip (UDP, several
 connections, half-close, listen).  About 9.6 KB/s down, 14 KB/s up,
-6.7 KB/s both ways.  It runs with `make run-vice-nettest`
+6.7 KB/s both ways.  A 5 minute soak: 2192 cycles, none failed (137 ms
+each).  They run with `make run-vice-nettest` and `make run-vice-soak`
 ([demos](demos.md#running-in-vice)).
 
 ## Feature switches

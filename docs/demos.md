@@ -51,6 +51,7 @@ hardware:
 
 ```
 make run-vice-nettest
+make run-vice-soak SOAK_MINUTES=5
 VICE_X64SC=/path/to/x64sc make run-vice-nettest     # another VICE
 WIC64_TRACE=3 VICE_ARGS=-warp tools/vice_nettest.sh build/nettestc64wic.prg
 ```
@@ -61,8 +62,8 @@ its WiC64 code for every test to pass ([drivers](drivers.md#wic64-c64-user-port)
 On macOS the firewall asks once whether a newly built `x64sc` may use the
 network.
 
-With one connection, nettest sends each line for the server on a
-connection of its own, between the tests.
+With one connection, nettest and soak send each line for the server on
+a connection of its own, between the tests (cycles).
 
 ## Running on a C64 Ultimate
 

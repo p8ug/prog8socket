@@ -16,7 +16,9 @@
 ;   RESULT SOAK <cycles> ok <n> fail <n> <m:ss> <ms>/cycle handles <lo>-<hi>
 ;          fd <max> [last error <text> at <cycle>] <driver counters>
 ;
-; goes to the server on a log connection that stays open all the time.
+; goes to the server on a log connection that stays open all the time
+; (with a driver that has one connection, the WiC64: on a connection of
+; its own each time, between cycles).
 ; The server says how long to run (nettestd.py --soak-minutes, default 30).
 ; It stops after that, after 20 failed cycles in a row, on RUN/STOP or when
 ; the log connection fails, and sends DONE <ok> <fail>:
@@ -48,6 +50,9 @@ main {
     str msg = "?" * 255
     str why = "?" * 40                      ; what the last failure was (ascii)
     ubyte logfd
+    ; a driver with one connection: each line to the server on a connection
+    ; of its own (log_line())
+    const bool LOG_PER_LINE = socket.MAX_CONNECTIONS == 1
 
     uword minutes = 30
     long elapsed                            ; jiffies since the first cycle
@@ -82,6 +87,10 @@ main {
         ; "OK SOAKTIME <minutes>"
         if strings.length(line) > 12
             minutes = conv.str2uword(&line + 12)
+        if LOG_PER_LINE {
+            void socket.close(logfd)
+            logfd = socket.INVALID_SOCKET
+        }
         txt.print_uw(minutes)
         txt.print(" minutes, report every 100 cycles\n\n")
         why[0] = 0
@@ -130,8 +139,18 @@ main {
             void strings.append(msg, conv.str_l(ok_count))
             void strings.append(msg, iso:" ")
             void strings.append(msg, conv.str_l(fail_count))
-            send_line(logfd)
-            void socket.recv_line(logfd, line, len(line) - 1)
+            if LOG_PER_LINE {
+                ; and BYE back on the same connection
+                ubyte fd = log_connect()
+                if fd != socket.INVALID_SOCKET {
+                    send_line(fd)
+                    void socket.recv_line(fd, line, len(line) - 1)
+                    void socket.close(fd)
+                }
+            } else {
+                send_line(logfd)
+                void socket.recv_line(logfd, line, len(line) - 1)
+            }
         }
 
         txt.print("\nsoak ")
@@ -291,11 +310,34 @@ main {
         txt.print_uw(ms)
         txt.print(" ms each\n")
 
+        return log_line()
+    }
+
+    ; msg (ascii) with a LF on the log connection, or with LOG_PER_LINE on
+    ; a connection of its own
+    sub log_line() -> bool {
+        ubyte fd = logfd
+        if LOG_PER_LINE {
+            fd = log_connect()
+            if fd == socket.INVALID_SOCKET
+                return false
+        }
         ubyte n = strings.length(msg)
         msg[n] = $0a
-        bool ok = socket.send_all(logfd, msg, n + 1) == n + 1
+        bool ok = socket.send_all(fd, msg, n + 1) == n + 1
         msg[n] = 0
+        if LOG_PER_LINE
+            void socket.close(fd)
         return ok
+    }
+
+    sub log_connect() -> ubyte {
+        ubyte fd = socket.create(socket.SOCK_STREAM)
+        if fd != socket.INVALID_SOCKET and not socket.connect(fd, cfg.server, cfg.port) {
+            void socket.close(fd)
+            fd = socket.INVALID_SOCKET
+        }
+        return fd
     }
 
     ; connect, send an ascii command line, read the reply line into 'line'
