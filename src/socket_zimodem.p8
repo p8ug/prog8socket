@@ -113,6 +113,8 @@ socket {
         for s in 0 to MAX_CONNECTIONS - 1
             zm_fd[s] = $ff
         zm_current = 0
+        if socket_uart.base == 0
+            socket_uart.base = socket_features.ZIMODEM_BASE
         if socket_uart.base != 0 {
             if not try_modem(socket_uart.base) {
                 errno = ENODEV

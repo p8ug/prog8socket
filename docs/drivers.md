@@ -220,7 +220,8 @@ ZiModem's AT command line through the card's UART
 about ZiModem on the way: [serial design](serial-design.md).
 
 - **Finding the card:** set `socket_uart.base` to the UART's address
-  before `init()` to use that one.  Left at 0, `init()` tries each UART
+  before `init()`, or `socket_features.ZIMODEM_BASE` (see [feature
+  switches](#feature-switches)), to use that one.  Left at 0, `init()` tries each UART
   from `$9F60` to `$9FF8` (`$9FB0`-`$9FBF` left out) and takes the first
   that answers `AT` with `OK`, at any speed.  A card's address is set by
   a DIP switch, one of ten I/O ranges: `$9FE0` (IO7 low) by default.
@@ -229,7 +230,10 @@ about ZiModem on the way: [serial design](serial-design.md).
   range, e.g. IO4 (`$9F80`), as on our test machine.  Port 1
   is the ESP32, port 2 (8 bytes on) the 9 pin RS-232 port.  An X16 may
   have several cards: set `base` to choose.  A UART with no modem behind it (e.g. a MIDI card's)
-  costs about 4 seconds of `init()`; `base` skips the search.
+  costs about 4.6 seconds of `init()` (every speed is tried); `base`
+  skips the search.  On our test machine, with another card's two
+  UARTs at `$9F60` and `$9F68`, `init()` took 11.1 s with the search
+  and 0.6 to 1.8 s without it (see **Speed**).
 - **Interrupts:** the driver polls, so the card's IRQ/NMI jumper does
   not matter: it leaves the UART's interrupts off, and MCR bit 3 off,
   which keeps the card's interrupt output in its high-impedance state.
@@ -243,7 +247,10 @@ about ZiModem on the way: [serial design](serial-design.md).
   (`AT&W`), so it starts at its own speed after it is switched off, and
   the next program finds it wherever this one left it.  `driver_info()`
   gives the firmware and the speed in use, e.g. "Zimodem ESP32 Firmware
-  v4.0.2 230400".
+  v4.0.2 230400".  Each switch takes about half a second, so with the
+  card's address known `init()` took 0.6 s at 115200 (the modem already
+  there) and 1.8 s at 230400 (left there by the last run: looked for at
+  115200 first, down to 115200, then back up).
 - `init()` resets the modem (`ATZ`), which closes the connections an
   earlier program left open.
 - 4 connections (`MAX_CONNECTIONS`), TCP only: `SOCK_DGRAM` fails with
@@ -297,6 +304,7 @@ a switch that is off is left out of the program:
 | `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only; 892 on firmware that refuses more).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and the driver's reply buffer is 580 bytes smaller |
 | `UDP` | `true` | `SOCK_DGRAM` sockets.  Off: `connect()` and `bind()` of one fail with `EOPNOTSUPP` and the UDP code is left out; with the Calypso driver so is its 1491 byte datagram buffer (for programs that use only TCP) |
 | `ZIMODEM_SOCKETS` | `4` | Connections the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card) can have open at once (`MAX_CONNECTIONS`), 1 to 4.  Each has a 512 byte receive ring in main memory: 2 saves 1 KB |
+| `ZIMODEM_BASE` | `0` | The address of the [ZiModem](#zimodem-commander-x16-serial--wifi-card) card's UART, e.g. `$9F80` (IO4).  0: `init()` looks for the modem from `$9F60` up, and each UART without one costs 4.6 seconds.  A program that sets `socket_uart.base` itself overrides it |
 | `ZIMODEM_SPEED` | `1` | The serial speed of the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card): 0 115200, 1 230400, 2 460800, 3 921600 baud.  230400 has passed a 30 minute soak; 460800 and up are faster but lose a command reply now and then |
 
 To change one, copy `socket_features.p8` (keeping the block name and every

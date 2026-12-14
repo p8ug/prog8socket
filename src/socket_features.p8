@@ -47,4 +47,11 @@ socket_features {
     ; ZiModem: connections open at once, 1 to 4.  Each has a 512 byte
     ; receive ring in main memory, so each one less saves 512 bytes.
     const ubyte ZIMODEM_SOCKETS = 4
+
+    ; ZiModem: the address of the card's UART (port 1), e.g. $9F80 for
+    ; IO4.  0: init() tries each UART from $9F60 up and takes the first
+    ; with a modem behind it; a UART without one (another card's) costs
+    ; about 4.6 seconds.  Not 0: init() uses only that UART.  A program
+    ; that sets socket_uart.base before init() overrides it.
+    const uword ZIMODEM_BASE = 0
 }
