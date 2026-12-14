@@ -12,6 +12,7 @@ The library's files, all in `src/`:
 | `socket_loader.p8` | `socket_loader` | Loads `net.bin` (X16) |
 | `socket_zimodem.p8` | `socket` | The ZiModem driver (X16 serial / WiFi card) |
 | `socket_wic64.p8` | `socket` | The WiC64 driver (C64 user port, also VICE) |
+| `socket_megaip.p8` | `socket` | The MEGA65 driver (its Ethernet, with mega-ip; also Xemu) |
 | `cx16/socket_uart_platform.p8` | `socket_uart` | The X16 serial card's UART, used by the ZiModem driver |
 | `socket_features.p8` | `socket_features` | Feature switches (below) |
 | `<target>/socket_platform.p8` | `socket_platform` | Imports the target's driver; platform constants |
@@ -30,9 +31,10 @@ the Calypso when there is one and the serial card otherwise.
 | X16 | Calypso board | `socket_calypso` |
 | X16 | Serial / WiFi card with ZiModem | `socket_zimodem` |
 | C64 | WiC64 (user port), also emulated by VICE | `socket_wic64` |
+| MEGA65 | Its Ethernet, with mega-ip (`eth.bin`), also emulated by Xemu | `socket_megaip` |
 
 `socket_platform` imports each target's default: `socket_uci` on the C64
-and C128, `socket_calypso` on the X16.  So a program that does `%import
+and C128, `socket_calypso` on the X16, `socket_megaip` on the MEGA65.  So a program that does `%import
 socket_platform` gets the default driver of the target it is compiled
 for.  To use another one:
 
@@ -354,6 +356,69 @@ connections, half-close, listen).  About 9.6 KB/s down, 14 KB/s up,
 6.7 KB/s both ways.  A 5 minute soak: 2192 cycles, none failed (137 ms
 each).  They run with `make run-vice-nettest` and `make run-vice-soak`
 ([demos](demos.md#running-in-vice)).
+
+## mega-ip: MEGA65 Ethernet
+
+The MEGA65 has an Ethernet controller (the 45E100), not a network
+processor: the TCP/IP stack runs on the machine.  This driver uses
+[mega-ip](https://github.com/mega65-c65/mega-ip), Scott Hutter's stack
+for BASIC 65 (64tass, public domain), as a binary: `eth.bin`.
+Tested in Xemu (Linux, a TAP device) so far.
+
+- **`eth.bin`** must be on the SD card, in the program's directory:
+  `init()` loads it to `$42000` (bank 4) with the hypervisor, and fails
+  with `ENODEV` without it.  `make build/eth.bin` builds it from the
+  mega-ip sources in `MEGAIP_DIR` (default `../mega-ip`).  Its code and
+  buffers take `$42000-$47FFF` and `$50000-$515FF`: keep other data out
+  of them.  `driver_info()` is its ABI version, "mega-ip abi 1.0".
+- **The calls:** mega-ip runs with CPU `$2000-$7FFF` mapped to bank 4,
+  where the program itself is.  `init()` copies a stub of 183 bytes to
+  `$1E00` (memory the KERNAL leaves free): it maps bank 4 in, calls the
+  entry point and maps the program back (the map p8p8's start set:
+  nothing in the lower half, the KERNAL at `$E000`).  `send()` queues a
+  byte at a time with mega-ip's send-byte call, `recv()` takes up to 255
+  bytes a call into the caller's buffer (its 32-bit pointers reach bank
+  0 whatever is mapped).
+- **Nothing runs in the background.**  `recv()`, `send()` and the waits
+  call mega-ip's poll, which takes in what arrived, answers ARP and ping,
+  and sends what is queued.  A program that does not call the library
+  for a while leaves frames in the controller (it holds three).
+- **One connection,** so `MAX_CONNECTIONS` is 1 (`EMFILE` for a second
+  one).  TCP only: no UDP; `listen()` and half-close are not done yet
+  (mega-ip has a listen; it is the one connection).
+- **The address:** DHCP in `init()` (15 seconds at most, `ENETDOWN`), or
+  a static one: `socket_features.MEGAIP_ADDRESS`, `MEGAIP_GATEWAY` and
+  `MEGAIP_NETMASK`, or `socket.mip_address` (and `_gateway`, `_netmask`)
+  set before `init()`.  The `Makefile` takes `M65_ADDRESS=a.b.c.d` (and
+  `M65_GATEWAY`) for its MEGA65 builds.  A host must be a dotted address
+  (no DNS yet: `EHOSTUNREACH`).
+- **The MAC address** comes from the SD card's config sector (the
+  hypervisor sets it).  Xemu's config sector may hold none: the
+  registers read 0, and mega-ip would send with 0 as its source (a
+  bridge drops that).  `init()` then sets a locally administered one,
+  `02:4D:36:35` and two random bytes.
+- **Timeouts:** the MEGA65's KERNAL has no jiffy clock (`cbm.RDTIM`
+  reads the time of day), so `socket.jiffies()` counts frames there, 50
+  a second in PAL: `timeout` and the waits are 20% longer than on the
+  others.  mega-ip's own timers count frames too.
+- `ETH_INIT` waits about 4 seconds for the PHY with interrupts off.
+- **Local ports:** mega-ip counts them up from 49153 on every load, so a
+  program run again used the ports of its last run, which the server
+  may still keep (TIME_WAIT): connects failed with `ECONNREFUSED` after
+  6 seconds.  `init()` starts them at a random port in 49152-65535.
+
+**Xemu**: its Ethernet needs Linux (`-ethertap`, a TAP device made
+beforehand); the macOS builds have none.  On the first start Xemu's new
+SD card image shows the MEGA65's onboarding screen and waits for a key:
+start it once with a window, or copy sector 1 (the config sector) of an
+image that has been through it.
+
+nettest in Xemu (TAP device in a bridge, static address): 23 pass, 13
+skip (UDP, several connections, half-close, listen).  About 58 KB/s down,
+15 KB/s up.  A 5 minute soak right after it: 3123 cycles, none
+failed (about 100 ms each).  They run with `make run-xemu-nettest` and
+`make run-xemu-soak`
+([demos](demos.md#running-in-xemu)).
 
 ## Feature switches
 

@@ -594,7 +594,7 @@ main {
         chk_pat = 0
         chk_errors = 0
         uword total = 0
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         repeat {
             uword got = socket.recv_wait(fd, rxbuf, socket.MAX_RECV)
             if got == socket.SOCKET_ERROR {
@@ -608,7 +608,7 @@ main {
                 check_pattern(rxbuf, got)
             total += got
         }
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         det_rate(total, jiffies)
         if chk_errors != 0 {
             det(" bad ")
@@ -625,7 +625,7 @@ main {
         if fd == socket.INVALID_SOCKET
             return FAIL
         uword sent = 0
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         while sent < n {
             ; PATTERN_BLOCK is a multiple of 251: every chunk starts at phase 0
             uword chunk = min_uw(n - sent, PATTERN_BLOCK)
@@ -638,7 +638,7 @@ main {
                 break
             }
         }
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         det_rate(sent, jiffies)
         if socket.recv_line(fd, line, len(line) - 1) == socket.SOCKET_ERROR {
             det(" no result: ")
@@ -720,7 +720,7 @@ main {
         ubyte fd = open_ok(cmd_num("hold", 2000))
         if fd == socket.INVALID_SOCKET
             return FAIL
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         repeat 10 {
             uword n = socket.recv(fd, rxbuf, 100)
             if n != socket.SOCKET_ERROR or socket.errno != socket.EWOULDBLOCK {
@@ -731,7 +731,7 @@ main {
                 return FAIL
             }
         }
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         det("10 empty reads ")
         detn(jiffies)
         det(" jif")
@@ -750,9 +750,9 @@ main {
     ; connect to a port nobody listens on
     sub t_refused() -> ubyte {
         ubyte fd = socket.create(socket.SOCK_STREAM)
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         bool ok = socket.connect(fd, cfg.server, cfg.port + 1)
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         if ok {
             det("connected?")
             return FAIL
@@ -774,9 +774,9 @@ main {
             return SKIP
         }
         ubyte fd = socket.create(socket.SOCK_STREAM)
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         bool ok = socket.connect(fd, "nosuchhost.invalid", 80)
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         if ok {
             det("connected?")
             return FAIL
@@ -983,9 +983,9 @@ main {
         uword saved = socket.timeout
         socket.timeout = 2 * 60
         defer socket.timeout = saved
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         uword got = socket.recv_all(fd, rxbuf, 2000)
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         ubyte err = socket.errno
         detn(got)
         det(" bytes, ")
@@ -1060,13 +1060,13 @@ main {
         if fd == socket.INVALID_SOCKET
             return FAIL
         uword sent = 0
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         repeat {
             uword n = socket.send(fd, tx_at(sent), min_uw(socket.MAX_SEND, 1024))
             if n == socket.SOCKET_ERROR
                 break
             sent += n
-            if cbm.RDTIM16() - t0 > 10 * 60 {
+            if socket.jiffies() - t0 > 10 * 60 {
                 det("still sending after 10 s, ")
                 detn(sent)
                 det(" bytes")
@@ -1080,7 +1080,7 @@ main {
         det(" bytes sent, then ")
         det(socket.strerror(err))
         det(" after ")
-        detn(cbm.RDTIM16() - t0)
+        detn(socket.jiffies() - t0)
         det(" jif")
         if sent < 2000
             return FAIL
@@ -1190,7 +1190,7 @@ main {
         uword got = 0
         chk_pat = 0
         chk_errors = 0
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         uword last = t0
         while got < total {
             if sent < total and sent - got < WINDOW {
@@ -1210,7 +1210,7 @@ main {
                     det_errno()
                     return FAIL
                 }
-                if cbm.RDTIM16() - last > socket.timeout {
+                if socket.jiffies() - last > socket.timeout {
                     det("stalled at ")
                     detn(got)
                     return FAIL
@@ -1222,10 +1222,10 @@ main {
             } else {
                 check_pattern(rxbuf, n)
                 got += n
-                last = cbm.RDTIM16()
+                last = socket.jiffies()
             }
         }
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         det_rate(sent + got, jiffies)
         if chk_errors != 0 {
             det(" bad ")
@@ -1312,12 +1312,12 @@ main {
 
     ; recv, waiting up to jiffies for a datagram
     sub udp_wait(ubyte fd, uword buf, uword jiffies) -> uword {
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         repeat {
             uword n = socket.recv(fd, buf, socket.MAX_RECV)
             if n != socket.SOCKET_ERROR or socket.errno != socket.EWOULDBLOCK
                 return n
-            if cbm.RDTIM16() - t0 >= jiffies {
+            if socket.jiffies() - t0 >= jiffies {
                 socket.errno = socket.ETIMEDOUT
                 return socket.SOCKET_ERROR
             }
@@ -1385,12 +1385,12 @@ main {
         if not udp_cmd(fd, iso:"U:SEND", 1, 1400, $ffff)
             return FAIL
         uword n
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         repeat {
             n = socket.recv(fd, rxbuf, TRUNC_READ)
             if n != socket.SOCKET_ERROR or socket.errno != socket.EWOULDBLOCK
                 break
-            if cbm.RDTIM16() - t0 >= 120 {
+            if socket.jiffies() - t0 >= 120 {
                 socket.errno = socket.ETIMEDOUT
                 break
             }
@@ -1649,13 +1649,13 @@ main {
         ubyte disorder = 0
         ubyte bad = 0
         ubyte expect = 0
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         uword tlast = t0
         repeat {
             uword n = udp_wait(fd, rxbuf, 90)
             if n == socket.SOCKET_ERROR
                 break
-            tlast = cbm.RDTIM16()
+            tlast = socket.jiffies()
             got++
             ubyte seq = rxbuf[0]
             if seq != expect
@@ -1695,7 +1695,7 @@ main {
         ubyte cfd = open_ok(cmd_num("connectback", port))
         if cfd == socket.INVALID_SOCKET
             return FAIL
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         ubyte fd
         repeat {
             fd = socket.accept(lfd)
@@ -1706,7 +1706,7 @@ main {
                 det_errno()
                 return FAIL
             }
-            if cbm.RDTIM16() - t0 > 10 * 60 {
+            if socket.jiffies() - t0 > 10 * 60 {
                 det("no connection")
                 return FAIL
             }

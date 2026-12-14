@@ -97,12 +97,12 @@ main {
 
         bool log_ok = true
         ubyte kind = KIND_ECHO
-        uword t = cbm.RDTIM16()
+        uword t = socket.jiffies()
         repeat {
             bool ok = cycle(kind)
             cycles++
             since_report++
-            uword now = cbm.RDTIM16()
+            uword now = socket.jiffies()
             elapsed += now - t
             window += now - t
             window_cycles++

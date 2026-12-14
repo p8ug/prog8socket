@@ -26,7 +26,8 @@ writes `build/gen/nettest_config.p8` with this machine's address
 
 | Command | What it does |
 |---------|--------------|
-| `make` | Build every program for the C64 and the X16, and a disk image |
+| `make` | Build every program for the C64, the X16 and the MEGA65, and a disk image |
+| `make build/eth.bin` | Build mega-ip's `eth.bin` for the MEGA65 from `MEGAIP_DIR` (default `../mega-ip`) |
 | `make check` | Check every program with both compilers (`p8c` and `prog8c`) |
 | `make clean` | Empty `build/` |
 
@@ -39,6 +40,8 @@ writes `build/gen/nettest_config.p8` with this machine's address
 | `petscii.py` | Image to C64 text screen / bitmap converter used by `streamd.py` |
 | `c64u_nettest.sh` | Starts `nettestd.py`, uploads and runs a program on a C64 Ultimate, prints the results |
 | `vice_nettest.sh` | Starts `nettestd.py` and VICE with an emulated WiC64, runs a program, prints the results |
+| `xemu_nettest.sh` | Starts `nettestd.py` and Xemu with the MEGA65's Ethernet on a TAP device (Linux), runs a program, prints the results; also on another host over ssh |
+| `m65_features.sh` | Writes `socket_features.p8` with the MEGA65's static address (for the `Makefile`) |
 | `c64u_stream.sh` | The same for `streamd.py` and `stream.p8` |
 | `c64screen.py` | Print a C64 Ultimate's text screen (REST API) |
 | `c64snap.py` | Save a C64 Ultimate's screen as a PNG |
@@ -64,6 +67,27 @@ network.
 
 With one connection, nettest and soak send each line for the server on
 a connection of its own, between the tests (cycles).
+
+## Running in Xemu
+
+`build/nettestm65.prg` is nettest for the MEGA65.  Xemu's `xmega65`
+emulates its Ethernet on a TAP device, on Linux only
+([drivers](drivers.md#mega-ip-mega65-ethernet)).  The script puts the
+program and `eth.bin` in a directory Xemu gives the MEGA65 as its SD card
+(`-hdosvirt -hdosdir`) and runs Xemu without a window.  With
+`XEMU_HOST` it copies them to that host and runs it all there over ssh;
+the program then needs that host's address as `SERVER`:
+
+```
+make run-xemu-nettest M65_ADDRESS=192.168.1.65              # Xemu here (Linux)
+make run-xemu-nettest SERVER=192.168.1.2 XEMU_HOST=192.168.1.2 \
+    XMEGA65=/path/to/xmega65 M65_ADDRESS=192.168.1.65 MEGAIP_DIR=../mega-ip
+make run-xemu-soak SOAK_MINUTES=5 ...
+```
+
+`M65_ADDRESS` (and `M65_GATEWAY`) is for a network without DHCP; leave it
+out for DHCP.  `XEMU_TAP` names the TAP device (`tap0`).  `build/xemu.log`
+gets Xemu's output.
 
 ## Running on a C64 Ultimate
 

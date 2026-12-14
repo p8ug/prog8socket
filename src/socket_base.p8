@@ -61,7 +61,8 @@
 ; covers those on the next init().
 ;
 ; 'timeout' is in jiffies (1/60 s) and is how long the waiting helpers wait
-; without any progress before they give up with ETIMEDOUT.
+; without any progress before they give up with ETIMEDOUT.  jiffies() is
+; that clock (frames on the MEGA65, whose KERNAL has no jiffy clock).
 ;
 ; Drivers must define, in their 'socket' block:
 ;   str driver_name, const uword MAX_SEND, const uword MAX_RECV,
@@ -128,6 +129,23 @@ socket {
 
     ; jiffies the waiting helpers wait without progress
     uword timeout = 5 * 60
+
+    ; The clock of the timeouts, in jiffies (1/60 s): the KERNAL's jiffy
+    ; clock.  The MEGA65's KERNAL has none (RDTIM reads the time of day):
+    ; there it counts the picture's frames (50 a second in PAL), from the
+    ; VIC-IV's 8-bit count, so it must be read at least every 255 frames.
+    uword jiffy_count
+    ubyte jiffy_frame
+
+    sub jiffies() -> uword {
+        if sys.target == 65 {
+            ubyte frame = @($d7fa)
+            jiffy_count += frame - jiffy_frame
+            jiffy_frame = frame
+            return jiffy_count
+        }
+        return cbm.RDTIM16()
+    }
 
     ; ------------------------------------------------------------------
     ; socket table
@@ -203,15 +221,15 @@ socket {
     ; number of bytes sent: less than size means an error (see errno).
     sub send_all(ubyte fd, uword buf, uword size) -> uword {
         uword done = 0
-        uword t0 = cbm.RDTIM16()
+        uword t0 = jiffies()
         while done < size {
             uword n = send(fd, buf + done, size - done)
             if n == SOCKET_ERROR
                 return done
             if n != 0 {
                 done += n
-                t0 = cbm.RDTIM16()
-            } else if cbm.RDTIM16() - t0 >= timeout {
+                t0 = jiffies()
+            } else if jiffies() - t0 >= timeout {
                 errno = ETIMEDOUT
                 return done
             }
@@ -238,12 +256,12 @@ socket {
     ; Like recv(), but waits up to 'timeout' jiffies for data.
     ; No data in time: SOCKET_ERROR with errno ETIMEDOUT.
     sub recv_wait(ubyte fd, uword buf, uword size) -> uword {
-        uword t0 = cbm.RDTIM16()
+        uword t0 = jiffies()
         repeat {
             uword n = recv(fd, buf, size)
             if n != SOCKET_ERROR or errno != EWOULDBLOCK
                 return n
-            if cbm.RDTIM16() - t0 >= timeout {
+            if jiffies() - t0 >= timeout {
                 errno = ETIMEDOUT
                 return SOCKET_ERROR
             }

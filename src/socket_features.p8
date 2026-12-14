@@ -54,4 +54,13 @@ socket_features {
     ; about 4.6 seconds.  Not 0: init() uses only that UART.  A program
     ; that sets socket_uart.base before init() overrides it.
     const uword ZIMODEM_BASE = 0
+
+    ; mega-ip (MEGA65): a static address in place of DHCP, as a long
+    ; (192.168.1.65 is $c0a80141); 0: init() asks DHCP for one.  The
+    ; gateway is needed only for servers outside the network the netmask
+    ; gives.  A program that sets socket.mip_address (and _gateway,
+    ; _netmask) before init() overrides them.
+    const long MEGAIP_ADDRESS = 0
+    const long MEGAIP_GATEWAY = 0
+    const long MEGAIP_NETMASK = $ffffff00
 }

@@ -47,6 +47,16 @@ PCCARGSCX16=-srcdirs build/gen:demo:demo/cx16:src:src/cx16 -asmlist -target cx16
 PCCARGSCX16ZI=-srcdirs build/gen:demo:demo/cx16zi:demo/cx16:src:src/cx16 -asmlist -target cx16
 # the C64 with the WiC64 (user port) in place of the Ultimate's UCI
 PCCARGSC64WIC=-srcdirs build/gen:demo:demo/c64wic:demo/c64:src:src/c64 -asmlist -target c64
+# the MEGA65: its Ethernet with mega-ip (eth.bin).  build/genm65 holds a
+# socket_features.p8 with the static address of M65_ADDRESS
+PCCARGSM65=-srcdirs build/genm65:build/gen:demo:demo/mega65:src:src/mega65 -asmlist -target mega65
+
+# mega-ip's sources (github.com/mega65-c65/mega-ip), for eth.bin
+MEGAIP_DIR ?= ../mega-ip
+# the MEGA65's address (and gateway) when the network has no DHCP; empty: DHCP
+M65_ADDRESS ?=
+M65_GATEWAY ?=
+M65FEATURES = build/genm65/socket_features.p8
 
 # address of the host running tools/nettestd.py, built into nettest/main
 SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | cut -d' ' -f1)
@@ -55,7 +65,8 @@ CONFIG	= build/gen/nettest_config.p8
 
 PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg build/nettestc64wic.prg build/soakc64wic.prg
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/zibaudcx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
-PROGS	= $(PROGSC64) $(PROGSCX16)
+PROGSM65 = build/nettestm65.prg build/soakm65.prg build/netbenchm65.prg build/streamm65.prg
+PROGS	= $(PROGSC64) $(PROGSCX16) $(PROGSM65)
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
 LIBSRCS	+= src/socket_features.p8
 # every program depends on all library and demo sources, and on the
@@ -63,8 +74,9 @@ LIBSRCS	+= src/socket_features.p8
 COMMONSRCS = $(wildcard src/*.p8 demo/*.p8)
 SRCSC64	= $(COMMONSRCS) $(wildcard src/c64/*.p8 demo/c64/*.p8) $(CONFIG)
 SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
+SRCSM65 = $(COMMONSRCS) $(wildcard src/mega65/*.p8 demo/mega65/*.p8) $(CONFIG) $(M65FEATURES)
 
-.PHONY: all build check nettest run-nettest run-vice-nettest run-vice-soak run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -89,11 +101,26 @@ build/%cx16zi.prg: demo/%.p8 $(SRCSCX16) $(wildcard demo/cx16zi/*.p8) | build
 build/%c64wic.prg: demo/%.p8 $(SRCSC64) $(wildcard demo/c64wic/*.p8) | build
 	$(PCC) $(PCCARGSC64WIC) -o $@ $<
 
+build/%m65.prg: demo/%.p8 $(SRCSM65) | build
+	$(PCC) $(PCCARGSM65) -o $@ $<
+
+# socket_features.p8 with MEGAIP_ADDRESS and _GATEWAY from M65_ADDRESS and
+# M65_GATEWAY (dotted); rewritten only when they change
+$(M65FEATURES): src/socket_features.p8 FORCE | build
+	@$(MD) build/genm65
+	@tools/m65_features.sh "$(M65_ADDRESS)" "$(M65_GATEWAY)" < src/socket_features.p8 > $@.tmp
+	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; echo "mega65 address: $(if $(M65_ADDRESS),$(M65_ADDRESS),dhcp)"; fi
+
+# mega-ip, the MEGA65's TCP/IP stack, loaded by the driver from the SD card
+build/eth.bin: $(wildcard $(MEGAIP_DIR)/src/*.asm) | build
+	@test -f $(MEGAIP_DIR)/src/eth.asm || { echo "no mega-ip in $(MEGAIP_DIR): set MEGAIP_DIR"; exit 1; }
+	64tass $(MEGAIP_DIR)/src/eth.asm --nostart -q -o $@
+
 # syntax / semantic check of every program with both compilers
 # ("condition is always true/false" is left out: the feature switches in
 # socket_features.p8 and MAX_RECV are constants on purpose, so the code they
 # turn off folds away)
-check: $(CONFIG)
+check: $(CONFIG) $(M65FEATURES)
 	@for pt in main:c64 main:cx16 nk:c64 nk:cx16 nettest:c64 nettest:cx16 ntp:c64 ntp:cx16 \
 			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16 bigread:c64 ziprobe:cx16 zibaud:cx16; do \
 		p=$${pt%:*}; t=$${pt#*:}; \
@@ -121,6 +148,11 @@ check: $(CONFIG)
 			|| { cat build/check.log; exit 1; }; \
 		grep -h "WARN\|ERROR" build/check.log | grep -v "condition is always \(true\|false\)" || true; \
 	done
+	@# the MEGA65 (p8p8 only: prog8c's mega65 target is a 6502)
+	@for p in nettest soak main netbench stream; do \
+		echo "check $$p (mega65, p8c only)"; \
+		$(PCC) -check -srcdirs build/genm65:build/gen:demo:demo/mega65:src:src/mega65 -target mega65 demo/$$p.p8 || exit 1; \
+	done
 	@# p8p8 only (%overlay): prog8c has no overlays
 	@for p in ovltest nettestovl nettestovl2 xmemtest xmemtestovl; do \
 		echo "check $$p (c64, p8c only)"; \
@@ -141,6 +173,16 @@ run-vice-nettest: build/nettestc64wic.prg
 run-vice-soak: build/soakc64wic.prg
 	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
 		tools/vice_nettest.sh build/soakc64wic.prg --soak-minutes $(SOAK_MINUTES)
+
+# the socket tests in Xemu on the MEGA65's Ethernet (tools/xemu_nettest.sh:
+# Linux, a TAP device; XEMU_HOST=host runs it there over ssh, with
+# SERVER=that host's address)
+run-xemu-nettest: build/nettestm65.prg build/eth.bin
+	PORT=$(PORT) tools/xemu_nettest.sh build/nettestm65.prg
+
+run-xemu-soak: build/soakm65.prg build/eth.bin
+	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
+		tools/xemu_nettest.sh build/soakm65.prg --soak-minutes $(SOAK_MINUTES)
 
 # p8p8 overlays (REU) on the C64 Ultimate: behavior and speed (see demo/ovltest.p8)
 run-ovltest: build/ovltestc64.prg
