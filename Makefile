@@ -45,13 +45,15 @@ PCCARGSC128=-srcdirs build/gen:demo:demo/c128:src:src/c128 -asmlist -target c128
 PCCARGSCX16=-srcdirs build/gen:demo:demo/cx16:src:src/cx16 -asmlist -target cx16
 # the X16 with ZiModem (the serial / WiFi card) in place of the Calypso
 PCCARGSCX16ZI=-srcdirs build/gen:demo:demo/cx16zi:demo/cx16:src:src/cx16 -asmlist -target cx16
+# the C64 with the WiC64 (user port) in place of the Ultimate's UCI
+PCCARGSC64WIC=-srcdirs build/gen:demo:demo/c64wic:demo/c64:src:src/c64 -asmlist -target c64
 
 # address of the host running tools/nettestd.py, built into nettest/main
 SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || hostname -I 2>/dev/null | cut -d' ' -f1)
 PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
-PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg
+PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg build/nettestc64wic.prg
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/zibaudcx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
 PROGS	= $(PROGSC64) $(PROGSCX16)
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
@@ -62,7 +64,7 @@ COMMONSRCS = $(wildcard src/*.p8 demo/*.p8)
 SRCSC64	= $(COMMONSRCS) $(wildcard src/c64/*.p8 demo/c64/*.p8) $(CONFIG)
 SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-vice-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -83,6 +85,9 @@ build/%cx16.prg: demo/%.p8 $(SRCSCX16) | build
 
 build/%cx16zi.prg: demo/%.p8 $(SRCSCX16) $(wildcard demo/cx16zi/*.p8) | build
 	$(PCC) $(PCCARGSCX16ZI) -o $@ $<
+
+build/%c64wic.prg: demo/%.p8 $(SRCSC64) $(wildcard demo/c64wic/*.p8) | build
+	$(PCC) $(PCCARGSC64WIC) -o $@ $<
 
 # syntax / semantic check of every program with both compilers
 # ("condition is always true/false" is left out: the feature switches in
@@ -108,6 +113,14 @@ check: $(CONFIG)
 			|| { cat build/check.log; exit 1; }; \
 		grep -h "WARN\|ERROR" build/check.log | grep -v "condition is always \(true\|false\)" || true; \
 	done
+	@# the C64 with the WiC64 (demo/c64wic before demo/c64 and src/c64)
+	@for p in nettest nk main; do \
+		echo "check $$p (c64 wic64)"; \
+		$(PCC) -check -srcdirs build/gen:demo:demo/c64wic:demo/c64:src:src/c64 -target c64 demo/$$p.p8 || exit 1; \
+		$(PCCCHECK) -check -quiet -srcdirs build/gen:demo:demo/c64wic:demo/c64:src:src/c64 -target c64 demo/$$p.p8 > build/check.log 2>&1 \
+			|| { cat build/check.log; exit 1; }; \
+		grep -h "WARN\|ERROR" build/check.log | grep -v "condition is always \(true\|false\)" || true; \
+	done
 	@# p8p8 only (%overlay): prog8c has no overlays
 	@for p in ovltest nettestovl nettestovl2 xmemtest xmemtestovl; do \
 		echo "check $$p (c64, p8c only)"; \
@@ -119,6 +132,11 @@ nettest: build/nettestc64.prg
 # run the socket tests on the C64 Ultimate against a local nettestd
 run-nettest: build/nettestc64.prg
 	PORT=$(PORT) tools/c64u_nettest.sh build/nettestc64.prg
+
+# the socket tests in VICE with an emulated WiC64 (tools/vice_nettest.sh;
+# VICE_X64SC=path picks the x64sc)
+run-vice-nettest: build/nettestc64wic.prg
+	PORT=$(PORT) tools/vice_nettest.sh build/nettestc64wic.prg
 
 # p8p8 overlays (REU) on the C64 Ultimate: behavior and speed (see demo/ovltest.p8)
 run-ovltest: build/ovltestc64.prg

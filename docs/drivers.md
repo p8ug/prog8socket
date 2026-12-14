@@ -11,6 +11,7 @@ The library's files, all in `src/`:
 | `socket_calypso_hw.p8` | `socket_calypso_hw` | The `net.bin` interface |
 | `socket_loader.p8` | `socket_loader` | Loads `net.bin` (X16) |
 | `socket_zimodem.p8` | `socket` | The ZiModem driver (X16 serial / WiFi card) |
+| `socket_wic64.p8` | `socket` | The WiC64 driver (C64 user port, also VICE) |
 | `cx16/socket_uart_platform.p8` | `socket_uart` | The X16 serial card's UART, used by the ZiModem driver |
 | `socket_features.p8` | `socket_features` | Feature switches (below) |
 | `<target>/socket_platform.p8` | `socket_platform` | Imports the target's driver; platform constants |
@@ -28,6 +29,7 @@ the Calypso when there is one and the serial card otherwise.
 | C64, C128 | Ultimate (UCI) | `socket_uci` |
 | X16 | Calypso board | `socket_calypso` |
 | X16 | Serial / WiFi card with ZiModem | `socket_zimodem` |
+| C64 | WiC64 (user port), also emulated by VICE | `socket_wic64` |
 
 `socket_platform` imports each target's default: `socket_uci` on the C64
 and C128, `socket_calypso` on the X16.  So a program that does `%import
@@ -57,7 +59,9 @@ for.  To use another one:
   ```
 
   The `*cx16zi.prg` builds of this repository do this
-  (`demo/cx16zi/socket_platform.p8`, `PCCARGSCX16ZI` in the `Makefile`).
+  (`demo/cx16zi/socket_platform.p8`, `PCCARGSCX16ZI` in the `Makefile`),
+  and the `*c64wic.prg` builds for the WiC64 (`demo/c64wic/`,
+  `PCCARGSC64WIC`).
   With p8lib, `socket_platform` is `replaceable` (like `socket_features`),
   so the project may have its own; put its directory under the target in
   the project's `p8lib.toml`, and `p8lib srcdirs -target cx16 -own` puts
@@ -72,11 +76,11 @@ for.  To use another one:
   `socket_platform` block and its `TRACK_ADDR` (copy the library's
   `src/c64/socket_platform.p8` or `src/c128/socket_platform.p8`): the UCI
   driver uses it, and the program does not compile without it, also with
-  `socket_features.TRACK_SOCKETS` off.  The X16's needs only the import.
+  `socket_features.TRACK_SOCKETS` off.  The X16's needs only the import,
+  and so does one for the WiC64 (it has no `TRACK_ADDR`).
 
-The C64 and C128 have only the UCI driver.  A SwiftLink style serial
-port under the ZiModem driver is planned ([serial
-design](serial-design.md)).
+The C128 has only the UCI driver.  A SwiftLink style serial port under
+the ZiModem driver is planned ([serial design](serial-design.md)).
 
 ## Ultimate (UCI): C64, C128
 
@@ -292,6 +296,63 @@ about ZiModem on the way: [serial design](serial-design.md).
   460800 and 921600
   pass nettest (13 KB/s down, 20-26 KB/s up) but lose a command reply
   about once in 4000 soak cycles.
+
+## WiC64: C64 user port
+
+For the WiC64, the ESP32 WiFi adapter on the C64's user port, with
+firmware 2.x (the "R" command protocol), and for VICE's emulation of it
+(`x64sc -userportdevice 23`).  Tested in VICE 3.10 only so far.
+
+- **One connection.**  The firmware has one TCP client (`TCP_OPEN`
+  "host:port", the WiC64 looks the name up; another open closes the
+  first), so `MAX_CONNECTIONS` is 1 and a second `connect()` fails with
+  `EMFILE`.  TCP only: no UDP (`EOPNOTSUPP`), no `listen()`, no
+  half-close (a send after the peer closed fails with `ENOTCONN`).
+- **The user port:** each command is a request and a reply, a byte at
+  a time with a handshake (PC2 one way, FLAG2 in `$DD0D` the other).
+  The transfer code follows the
+  [wic64-library](https://github.com/WiC64-Team/wic64-library).  Reading
+  `$DD0D` acknowledges CIA 2's interrupts: do not use the KERNAL's RS-232
+  routines (NMIs) with this driver.  Interrupts stay on during a
+  transfer (the wic64-library turns them off).
+- **Reads:** `TCP_READ` returns what has arrived and cannot be asked for
+  less: up to 8192 bytes on the firmware, 240 in VICE.  When it fits,
+  `recv()` takes it straight into the caller's buffer; otherwise into
+  the driver's 1 KB buffer, which later `recv()` calls empty first.
+  More than 1 KB from one read is lost and counted (`driver_stats()`,
+  `lost`): not seen in VICE, possible on the real WiC64 when a program
+  falls far behind.  Every `recv()` with nothing buffered costs a
+  `TCP_READ` (about 10 ms in VICE).
+- **The peer closed:** a read fails with "TCP connection closed" once
+  the data is read; `recv()` then returns 0.
+- **Connect:** the firmware gives up after 5 seconds (`ECONNREFUSED`,
+  or `EHOSTUNREACH` for a name: the WiC64 answers the same for both).
+  VICE stops the emulation until a connect is done.
+- `local_ip()` asks the WiC64 (`GET_IP`); in VICE that is
+  `-wic64ipaddress`, or the host's address.  `driver_info()` is the
+  firmware version, e.g. "2.1.0 (vice; 3.10)", and `driver_status()` the
+  WiC64's message about the last command.
+
+**VICE 3.10** has two bugs in its WiC64 TCP code (`userport_wic64.c`):
+
+1. After a `TCP_READ` its read alarm stays armed and fires every 30
+   frames by itself.  Data that arrives while the program reads nothing
+   for 0.6 seconds (e.g. during a long send) goes into a reply nobody
+   asked for and is lost.  nettest's "sink 8k" fails with it.
+2. A `TCP_WRITE` that fails (the peer reset the connection) is retried
+   every frame and never answered: `send()` times out after 2 seconds
+   (`ETIMEDOUT`) in place of `ECONNRESET`.
+
+A VICE with both fixed, branch `wic64-tcp-read-fix` of the VICE
+repository on the development machine: in `tcp_get_alarm_handler`
+`alarm_unset(tcp_get_alarm)` in place of the `alarm_set` 30 frames on,
+and in `tcp_send_alarm_handler` an error ends the write with a
+"Failed to write TCP data" reply (and the bytes-sent count is reset).
+
+nettest in VICE with both fixed: 23 pass, 13 skip (UDP, several
+connections, half-close, listen).  About 9.6 KB/s down, 14 KB/s up,
+6.7 KB/s both ways.  It runs with `make run-vice-nettest`
+([demos](demos.md#running-in-vice)).
 
 ## Feature switches
 

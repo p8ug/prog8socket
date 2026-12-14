@@ -28,6 +28,11 @@ main {
     ubyte failed
     ubyte skipped
     ubyte logfd = socket.INVALID_SOCKET
+    ; A driver with one connection (the WiC64) cannot keep the log
+    ; connection open beside a test's: each line then goes on a connection
+    ; of its own (log_once()), opened only between tests.
+    const bool LOG_PER_LINE = socket.MAX_CONNECTIONS == 1
+    bool log_ok
 
     ; tx holds a pattern of 251*8 bytes plus room to start at any phase
     const uword TXBUF_SZ = 3072
@@ -79,7 +84,12 @@ main {
 
         ; log connection
         logfd = open_cmd("ping")
-        if logfd == socket.INVALID_SOCKET {
+        log_ok = logfd != socket.INVALID_SOCKET
+        if LOG_PER_LINE and log_ok {
+            void socket.close(logfd)
+            logfd = socket.INVALID_SOCKET
+        }
+        if not log_ok {
             txt.print("cannot reach server: ")
             txt.print(detail)
             txt.nl()
@@ -170,7 +180,7 @@ main {
         txt.print(socket.driver_stats())
         txt.nl()
 
-        if logfd != socket.INVALID_SOCKET {
+        if log_ok {
             void strings.copy("log ", msg)
             void strings.append(msg, socket.driver_stats())
             log_send()
@@ -180,8 +190,18 @@ main {
             void strings.append(msg, conv.str_ub(failed))
             void strings.append(msg, " ")
             void strings.append(msg, conv.str_ub(skipped))
-            log_send()
-            void socket.recv_line(logfd, line, len(line) - 1)
+            if LOG_PER_LINE {
+                ; wait for BYE on the line's own connection
+                ubyte fd = log_connect()
+                if fd != socket.INVALID_SOCKET {
+                    if send_line(fd, msg)
+                        void socket.recv_line(fd, line, len(line) - 1)
+                    void socket.close(fd)
+                }
+            } else {
+                log_send()
+                void socket.recv_line(logfd, line, len(line) - 1)
+            }
         }
     }
 
@@ -254,6 +274,9 @@ main {
             else -> void strings.append(msg, " fail ")
         }
         void strings.append(msg, detail)
+        ; LOG_PER_LINE: the result needs the test's connection
+        if LOG_PER_LINE
+            close_test_sockets()
         log_send()
         if nettest_platform.FILE_LOG {
             void strings.copy("stats ", tmp)
@@ -261,7 +284,11 @@ main {
             file_line(tmp)
         }
         detail[0] = 0
-        ; leave no socket open between tests (except the log connection)
+        close_test_sockets()
+    }
+
+    ; leave no socket open between tests (except the log connection)
+    sub close_test_sockets() {
         ubyte fd
         for fd in 0 to socket.MAX_SOCKETS - 1 {
             if fd != logfd and socket.sock_state[fd] != socket.STATE_FREE {
@@ -309,12 +336,39 @@ main {
     sub log_send() {
         if nettest_platform.FILE_LOG
             file_line(msg)
+        if LOG_PER_LINE {
+            log_once()
+            return
+        }
         if logfd == socket.INVALID_SOCKET
             return
         if not send_line(logfd, msg) {
             void socket.close(logfd)
             logfd = socket.INVALID_SOCKET
         }
+    }
+
+    ; LOG_PER_LINE: msg on a connection of its own.  Lines are sent between
+    ; tests only (results, begin()), when no test socket is open.
+    sub log_once() {
+        if not log_ok
+            return
+        ubyte fd = log_connect()
+        if fd == socket.INVALID_SOCKET {
+            log_ok = false
+            return
+        }
+        void send_line(fd, msg)
+        void socket.close(fd)
+    }
+
+    sub log_connect() -> ubyte {
+        ubyte fd = socket.create(socket.SOCK_STREAM)
+        if fd != socket.INVALID_SOCKET and not socket.connect(fd, cfg.server, cfg.port) {
+            void socket.close(fd)
+            fd = socket.INVALID_SOCKET
+        }
+        return fd
     }
 
     sub log_line(uword text) {

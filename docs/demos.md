@@ -38,9 +38,31 @@ writes `build/gen/nettest_config.p8` with this machine's address
 | `streamd.py` | Video, PETSCII and SID audio stream server for `stream.p8` (port 6465; needs ffmpeg, numpy, Pillow) |
 | `petscii.py` | Image to C64 text screen / bitmap converter used by `streamd.py` |
 | `c64u_nettest.sh` | Starts `nettestd.py`, uploads and runs a program on a C64 Ultimate, prints the results |
+| `vice_nettest.sh` | Starts `nettestd.py` and VICE with an emulated WiC64, runs a program, prints the results |
 | `c64u_stream.sh` | The same for `streamd.py` and `stream.p8` |
 | `c64screen.py` | Print a C64 Ultimate's text screen (REST API) |
 | `c64snap.py` | Save a C64 Ultimate's screen as a PNG |
+
+## Running in VICE
+
+`build/nettestc64wic.prg` is nettest with the WiC64 driver.  VICE's
+`x64sc` emulates the WiC64 (`-userportdevice 23`), so it runs without
+hardware:
+
+```
+make run-vice-nettest
+VICE_X64SC=/path/to/x64sc make run-vice-nettest     # another VICE
+WIC64_TRACE=3 VICE_ARGS=-warp tools/vice_nettest.sh build/nettestc64wic.prg
+```
+
+`build/vice.log` gets VICE's output with the WiC64's trace (one line per
+command; `WIC64_TRACE=3` also every byte).  VICE 3.10 needs two fixes to
+its WiC64 code for every test to pass ([drivers](drivers.md#wic64-c64-user-port)).
+On macOS the firewall asks once whether a newly built `x64sc` may use the
+network.
+
+With one connection, nettest sends each line for the server on a
+connection of its own, between the tests.
 
 ## Running on a C64 Ultimate
 

@@ -7,7 +7,7 @@ on 8-bit Commodore machines.
 |----------|---------------|
 | [Getting started](getting-started.md) | Adding the library to a program, compiler flags, a first program |
 | [API reference](api.md) | Every subroutine, constant and error code |
-| [Drivers](drivers.md) | Choosing a driver; the Ultimate (UCI), Calypso and ZiModem drivers: limits, firmware behavior, feature switches |
+| [Drivers](drivers.md) | Choosing a driver; the Ultimate (UCI), Calypso, ZiModem and WiC64 drivers: limits, firmware behavior, feature switches |
 | [Serial design](serial-design.md) | The serial driver design (ZiModem, later SwiftLink), and ZiModem as seen on the X16 card |
 | [Demos and tools](demos.md) | The example programs in `demo/`, the host side test servers and the test runs |
 | [Calypso firmware](calypso.md) | What the X16's Calypso board does wrong, how the driver copes, suggested firmware fixes |
@@ -21,3 +21,4 @@ Supported hardware:
 | C64, C128 (C64 mode) | Commodore 64 Ultimate, Ultimate 64, Ultimate-II+ (UCI) | `socket_uci` | Tested on a C64 Ultimate |
 | Commander X16 | Calypso board (`net.bin`) | `socket_calypso` | Tested on an X16 with the upstream, bug-fix and full firmwares; UDP and half-close need the full one, long uploads a patched one |
 | Commander X16 | Serial / WiFi card with ZiModem | `socket_zimodem` | Tested on an X16 (ZiModem v4.0.2), TCP only; [chosen at compile time](drivers.md#choosing-a-driver) |
+| C64 | WiC64 (user port) | `socket_wic64` | Tested in VICE 3.10 (with two fixes to its WiC64 code), TCP only, one connection; [chosen at compile time](drivers.md#choosing-a-driver) |
