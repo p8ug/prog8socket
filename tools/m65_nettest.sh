@@ -2,7 +2,7 @@
 #
 # Run nettest (or soak) on a MEGA65 over Ethernet, against a local
 # tools/nettestd.py.  The program goes over with etherload (mega65-tools,
-# M65Connect); ETH.BIN (mega-ip) must be on the MEGA65's SD card, in
+# M65Connect); ETH1.BIN (mega-ip for bank 1) must be on the MEGA65's SD card, in
 # capitals, next to the *.M65 files.
 #
 # Before each run the MEGA65 must listen: SHIFT + POUND, the power light

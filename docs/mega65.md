@@ -10,11 +10,15 @@ reference (limits, feature switches, results) is in
 ## The pieces
 
 - **mega-ip** (Scott Hutter's TCP/IP stack for BASIC 65, public domain)
-  is built with 64tass into `ETH.BIN` (`make build/ETH.BIN`, from
-  `MEGAIP_DIR`, default `../mega-ip`).  It is a binary blob with a jump
-  table; the program never links it.
-- **`src/socket_megaip.p8`** loads `ETH.BIN` in `init()`, and calls it
-  through a small stub that maps it in and out.
+  is built with 64tass into **`ETH1.BIN`** (`make build/ETH1.BIN`, from
+  `MEGAIP_DIR`, default `../mega-ip`): mega-ip built to run from bank 1
+  instead of the stock bank 4 (see [below](#why-bank-1)).  It needs
+  mega-ip's local `prog8` branch, which lets 64tass's `-D` choose the
+  banks.  It is a binary blob with a jump table; the program never links
+  it.
+- **`src/socket_megaip.p8`** loads `ETH1.BIN` in `init()`, and calls it
+  through a small stub that maps it in and out.  It refuses a build for
+  another bank, such as the stock `ETH.BIN` (`ENODEV`).
 - The **MEGA65's Ethernet controller** (45E100) has no TCP of its own,
   unlike the C64 Ultimate or the Calypso: everything runs on the 45GS02,
   and only while the program calls the library.
@@ -27,34 +31,105 @@ out of these.
 
 | Physical | What | Notes |
 |---|---|---|
-| `$42000-$477BF` | mega-ip's code, jump tables, state | `ETH.BIN` is loaded here (about 22 KB; `$42000-$477C9` today) |
-| `$47600-$477BF` | mega-ip's ML jump table | part of the above |
-| `$477C0-$477FF` | mega-ip's ML call staging area | |
-| `$47800-$47FFF` | mega-ip's send ring (2 KB) | |
-| `$50000-$50FFF` | mega-ip's receive ring (4 KB) | bank 5 |
-| `$51000-$515FF` | one saved out-of-order segment (1460 bytes) | bank 5 |
+| `$12000-$177BF` | mega-ip's code, jump tables, state | `ETH1.BIN` is loaded here (about 22 KB; `$12000-$177C9` today) |
+| `$17600-$177BF` | mega-ip's ML jump table | part of the above |
+| `$177C0-$177FF` | mega-ip's ML call staging area | |
+| `$17800-$17FFF` | mega-ip's send ring (2 KB) | |
+| `$18000-$18FFF` | mega-ip's receive ring (4 KB) | |
+| `$19000-$195FF` | one saved out-of-order segment (1460 bytes) | |
 | `$01E00-$01EFF` | the driver's stub (copied in by `init()`) | free KERNAL memory, below the program; must stay outside `$2000-$7FFF` |
 | `$FFDE800-` | the controller's frame buffers | I/O, not RAM |
 | `$D6E0-$D6EF` | the controller's registers | MAC address at `$D6E9-$D6EE` |
 
-So, with networking: **banks 4 and 5 from `$42000` to `$515FF` belong to
-mega-ip.**  The rest of banks 4 and 5 is free, but keeping out of both
-banks is the simple rule.
+So, with networking: **bank 1 from `$12000` to `$195FF` belongs to
+mega-ip.**  That is BASIC 65's variable space, which a compiled program
+does not use (BASIC's variables are gone after the program).  Banks 4
+and 5 are all the program's.
+
+### Why bank 1
+
+The stock mega-ip runs from bank 4 (`$42000`), with its receive ring in
+bank 5, because it was written for BASIC programs, whose variables are in
+bank 1.  For a Prog8 program that is the wrong way round: banks 4 and 5
+are where `mega65_fb` keeps its two pages and `mega65_tiles` its tiles,
+and bank 1's `$12000-$1F7FF` (about 54 KB between the DOS's variables at
+`$10000-$11FFF` and the colour RAM showing through at `$1F800`) is free.
+
+**It can only be at `$12000`.**  The code is assembled at `$2000`, and its
+DMA lists name its own buffers as `EXEC_BANK` and the buffer's CPU
+address: CPU `$2xxx` must be `$x2xxx` of its bank.  The first try loaded
+it at `$13000` (to keep clear of `mega65_fb`'s cells, then at `$12000`):
+its DMA went 4 KB low, no ARP reply was ever read, and every connect
+failed.  So mega-ip takes `$12000-$17FFF` for code and the send ring; the
+receive ring and the saved segment can be anywhere in the bank and follow
+at `$18000`.  `mega65_fb`'s cells moved to `$1A000` instead (p8p8 lib
+branch `fb-cells-1a000`).
+
+The build (`make build/ETH1.BIN`):
+
+```
+64tass eth.asm --nostart -D EXEC_BANK=1 -D RING_BUFFER_BANK=1 \
+    -D 'RING_BUFFER_BASE=$8000' -D 'TCP_OOO_BUFFER_BASE=$9000' -o ETH1.BIN
+```
+
+It differs from the stock build in 26 bytes, all of them those banks and
+bases.  The driver maps CPU `$2000-$7FFF` to `$12000` (MAP A=`$00`
+X=`$E1`), and checks at build time that its load address is `$2000` in
+the bank it expects.  mega-ip's ML table entry `$7609` returns the bank a
+build was made for (0 in builds from before it), and `init()` refuses
+anything but 1.
+
+Tested: nettest and a 5 minute soak on a MEGA65 and in Xemu, and a
+program that drew on both `mega65_fb` pages, ran traffic and loaded a
+file into bank 4 during a connection: pages, cells and data all intact.
 
 ### What this means for p8p8
 
 - p8p8 keeps **overlays** in the attic RAM (`$8000000-$801FFFF`) on the
   MEGA65, and copies them into the window at `$A000-$BFFF`: no conflict.
-  The target file's `overlay_store` can move them to `$40000` (banks 4
-  and 5), the other place p8p8 documents: **that does conflict with
-  mega-ip**.  Do not use it in a program with networking.
+  `overlay_store = $40000` (banks 4 and 5), the other place p8p8
+  documents, is fine too now.
 - The program itself runs in bank 0 from `$2001`, up to `$A000` with
-  overlays.  While mega-ip runs, the stub maps CPU `$2000-$7FFF` to bank
-  4; the program's code and data there are out of sight until the call
-  returns.  Buffers handed to `send()`/`recv()` are reached by physical
-  address (bank 0), so they can be anywhere in bank 0.
+  overlays.  While mega-ip runs, the stub maps CPU `$2000-$7FFF` to
+  `$12000`; the program's code and data there are out of sight until the
+  call returns.  Buffers handed to `send()`/`recv()` are reached by
+  physical address (bank 0), so they can be anywhere in bank 0.
 - p8p8's virtual registers (`cx16.r0` ...) are at `$1FE0-$1FFF`, above
-  the stub.
+  the stub.  Nothing else in p8p8's library uses `$1E00-$1FDF`.
+
+### p8p8's library modules
+
+What the modules of p8p8's MEGA65 library use, against mega-ip's
+`$12000-$195FF`:
+
+| Module | Memory it uses | With networking |
+|---|---|---|
+| overlays | attic RAM `$8000000-$801FFFF` (or banks 4 and 5 with `overlay_store = $40000`) | fine |
+| `xmem` | attic RAM from `$8020000` | fine |
+| `mega65_fb` | its two pages at `$40000` and `$50000`, their cells at `$1A000` and `$1A800` | fine, with the cells moved (lib branch `fb-cells-1a000`; before it they were at `$12000` and `$12800`: **conflict**) |
+| `mega65_tiles` | the tiles' pixels from `$40000` on, the cells at `$5E000` | fine |
+| `mega65_sprites` | the pointer list in the program (bank 0); the pictures where the program puts them | fine with the pictures outside `$12000-$195FF` |
+| `mega65_audio` samples, `mega65_files.load`, `mega65_dma`, `farmem` | the addresses the program gives | the same rule |
+| `cx16.rambank(n)` | maps bank 1, 4 or 5 in at `$A000` | **conflict**, see below |
+
+Free in bank 1 with networking: `$19600-$1F7FF` (less `$1A000-$1AFFF`
+with `mega65_fb`).
+
+**`cx16.rambank()`.**  p8p8's `syslib` for the MEGA65 has the X16's RAM
+banks by mapping bank 1, 4 or 5 in at `$A000`.  Two problems with
+networking:
+
+- The stub maps the program back with fixed values (A=X=Y=0, Z=`$83`),
+  not with what was mapped before.  After any socket call a RAM bank
+  that was chosen is no longer mapped in, while `cx16.current_bank`
+  still says it is.  Call `cx16.rambank(n)` again after a socket call,
+  or do not use it.
+- The X16 banks that fall in bank 1 from `$12000` are mega-ip's memory
+  (not tried).
+
+Overlays do not have this problem: p8p8 runs with the mapping the stub
+puts back, and an overlay comes into `$A000-$BFFF` by a DMA copy, not by
+mapping.
 
 ### Zero page
 
@@ -70,8 +145,8 @@ socket call.
 
 ## The calling stub and interrupts
 
-mega-ip runs with CPU `$2000-$7FFF` mapped to `$42000` (MAP A=$00
-X=$E4 Y=$00 Z=$83: the KERNAL stays at `$E000`).  The stub at `$1E00`
+mega-ip runs with CPU `$2000-$7FFF` mapped to `$12000` (MAP A=$00
+X=$E1 Y=$00 Z=$83: the KERNAL stays at `$E000`).  The stub at `$1E00`
 maps it in, calls it, and maps the program back (A=X=Y=0, Z=$83).
 
 **Interrupts must be off while mega-ip is mapped in.**  With them on, the
@@ -93,8 +168,8 @@ one call, not lost.
   wait until `$D7FE` bit 7 is clear before reading (mega-ip does; the
   driver does too, for its random local port).
 - **Hyppo's file load finds only names that are all capitals** on the SD
-  card (the long name, as the PC wrote it): `eth.bin` is not found,
-  `ETH.BIN` is.  Xemu's virtual SD card does not care, so this shows only
+  card (the long name, as the PC wrote it): `eth1.bin` is not found,
+  `ETH1.BIN` is.  Xemu's virtual SD card does not care, so this shows only
   on the machine.
 - **The MAC address** comes from the SD card's config sector; Xemu's may
   hold none, and frames sent from MAC 0 are dropped by a Linux bridge.
@@ -138,8 +213,9 @@ mega65-tools, also inside M65Connect):
 
 Copying files to the SD card: `mega65_ftp -e` (and `etherload -b`, which
 halts the machine) need `ETHLOAD.M65` in the card's root, one of the
-MEGA65's system files.  Or use a card reader.  `ETH.BIN` goes next to the
-`*.M65` files, in capitals.
+MEGA65's system files (`mega65_ftp -i <address> -c 'put ETH1.BIN'` from
+`build/`; it worked once the firewall let it through).  Or use a card
+reader.  `ETH1.BIN` goes next to the `*.M65` files, in capitals.
 
 In this project, with the MEGA65 listening:
 
@@ -170,7 +246,7 @@ of Xemu, which has `-ethertap`.  Ours runs on a Linux host on the LAN:
   ```
 
   `-hdosvirt -hdosdir sd` makes a host directory the SD card for file
-  loads (`ETH.BIN` goes there).  `-dumpscreen` writes the screen as text
+  loads (`ETH1.BIN` goes there).  `-dumpscreen` writes the screen as text
   when Xemu exits: the way to read a test's results.  Xemu's log ends
   with `CPU: Execution ended at PC=$xxxx`: where the program was when it
   was stopped (in the KERNAL around `$E1xx` is `READY.`, anywhere else is

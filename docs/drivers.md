@@ -31,7 +31,7 @@ the Calypso when there is one and the serial card otherwise.
 | X16 | Calypso board | `socket_calypso` |
 | X16 | Serial / WiFi card with ZiModem | `socket_zimodem` |
 | C64 | WiC64 (user port), also emulated by VICE | `socket_wic64` |
-| MEGA65 | Its Ethernet, with mega-ip (`ETH.BIN`), also emulated by Xemu | `socket_megaip` |
+| MEGA65 | Its Ethernet, with mega-ip (`ETH1.BIN`), also emulated by Xemu | `socket_megaip` |
 
 `socket_platform` imports each target's default: `socket_uci` on the C64
 and C128, `socket_calypso` on the X16, `socket_megaip` on the MEGA65.  So a program that does `%import
@@ -362,21 +362,26 @@ each).  They run with `make run-vice-nettest` and `make run-vice-soak`
 The MEGA65 has an Ethernet controller (the 45E100), not a network
 processor: the TCP/IP stack runs on the machine.  This driver uses
 [mega-ip](https://github.com/mega65-c65/mega-ip), Scott Hutter's stack
-for BASIC 65 (64tass, public domain), as a binary: `ETH.BIN`.
+for BASIC 65 (64tass, public domain), as a binary built to run from bank
+1: `ETH1.BIN`.
 Tested on a MEGA65 and in Xemu (Linux, a TAP device).
 
-- **`ETH.BIN`** must be on the SD card, in the program's directory:
-  `init()` loads it to `$42000` (bank 4) with the hypervisor, and fails
-  with `ENODEV` without it.  Its name on the card must be in capitals,
-  `ETH.BIN`: the hypervisor finds only files whose long name is all
-  uppercase (a file copied as `eth.bin` is not found; Xemu's virtual
-  SD card does not mind).  `make build/ETH.BIN` builds it from the
-  mega-ip sources in `MEGAIP_DIR` (default `../mega-ip`).  Its code and
-  buffers take `$42000-$47FFF` and `$50000-$515FF`: keep other data out
-  of them.  `driver_info()` is its ABI version, "mega-ip abi 1.0".
-- **The calls:** mega-ip runs with CPU `$2000-$7FFF` mapped to bank 4,
+- **`ETH1.BIN`** must be on the SD card, in the program's directory:
+  `init()` loads it to `$12000` (bank 1, BASIC's variable space) with the
+  hypervisor, and fails with `ENODEV` without it, or with a build for
+  another bank (the stock `ETH.BIN` runs from bank 4).  Its name on the
+  card must be in capitals, `ETH1.BIN`: the hypervisor finds only files
+  whose long name is all uppercase (a file copied as `eth1.bin` is not
+  found; Xemu's virtual SD card does not mind).  `make build/ETH1.BIN`
+  builds it from the mega-ip sources in `MEGAIP_DIR` (default
+  `../mega-ip`, its local `prog8` branch, which takes the banks from the
+  command line).  Its code and buffers take `$12000-$195FF`: keep other
+  data out of them.  Banks 4 and 5 are the program's (why, and what it
+  means for p8p8's modules: [mega65.md](mega65.md#why-bank-1)).
+  `driver_info()` is its ABI version, "mega-ip abi 1.0".
+- **The calls:** mega-ip runs with CPU `$2000-$7FFF` mapped to `$12000`,
   where the program itself is.  `init()` copies a stub of 183 bytes to
-  `$1E00` (memory the KERNAL leaves free): it maps bank 4 in, calls the
+  `$1E00` (memory the KERNAL leaves free): it maps mega-ip in, calls the
   entry point and maps the program back (the map p8p8's start set:
   nothing in the lower half, the KERNAL at `$E000`).  `send()` queues a
   byte at a time with mega-ip's send-byte call, `recv()` takes up to 255

@@ -4,11 +4,14 @@
 ; for BASIC 65 (public domain), loaded as a binary from the SD card.
 ;
 ; mega-ip specifics:
-;   - ETH.BIN, mega-ip's build, is loaded from the SD card's current
-;     directory to $42000 (bank 4) by init(), unless it is not there and
-;     mega-ip is in memory already (etherload -b 42000 ETH.BIN).  Its code and buffers take
-;     $42000-$47fff and $50000-$515ff: keep other data out of them
-;   - it runs with CPU $2000-$7fff mapped to bank 4, where the program
+;   - ETH1.BIN, mega-ip built for bank 1 (make build/ETH1.BIN; the stock
+;     ETH.BIN for BASIC runs from bank 4 and is refused), is loaded from
+;     the SD card's current directory to $13000 by init(), unless it is not
+;     there and mega-ip is in memory already (etherload -b 12000 ETH1.BIN).
+;     Its code and buffers take $12000-$195ff, in BASIC's variable space
+;     (a compiled program has none): keep other data out of it.  Banks 4
+;     and 5 stay the program's (mega65_fb, mega65_tiles)
+;   - it runs with CPU $2000-$7fff mapped to $12000, where the program
 ;     itself is: a stub in $1e00-$1eff (free memory of the KERNAL's) maps
 ;     it in, calls it and maps the program back (the MAP that p8p8's start
 ;     set: nothing in the lower half, the KERNAL at $e000)
@@ -30,7 +33,7 @@
 ;   - nothing runs in the background: recv(), send() and the waits call
 ;     the stack's poll, which handles what arrived and sends what is
 ;     queued.  Its timers count raster lines
-;   - received data waits in mega-ip's 4 KB ring in bank 5; send() queues
+;   - received data waits in mega-ip's 4 KB ring ($18000); send() queues
 ;     into its 2 KB send ring (a byte at a time, refused when it is full)
 ;
 
@@ -48,10 +51,16 @@ socket {
     const uword MAX_SEND = 1024
     const uword MAX_RECV = 1024
 
-    const long MIP_LOAD = $42000
-    str mip_file = "eth.bin"
+    ; where ETH1.BIN goes: CPU $2000 is mapped to it.  It must be $2000 in
+    ; the bank of EXEC_BANK: mega-ip's DMA lists name its own buffers as
+    ; that bank and their CPU address (loaded at $13000 its DMA went to
+    ; $12xxx and nothing worked)
+    const long MIP_LOAD = $12000
+    ; the bank the build was made for (its DMA lists name it): EXEC_BANK
+    const ubyte MIP_BANK = 1
+    str mip_file = "eth1.bin"
 
-    ; the entry points, at their CPU addresses while bank 4 is mapped in
+    ; the entry points, at their CPU addresses while mega-ip is mapped in
     const uword MIP_INIT = $2000
     const uword MIP_SET_GATEWAY = $2003
     const uword MIP_SET_LOCAL_IP = $2006
@@ -78,6 +87,7 @@ socket {
     const uword MIP_ABI_INFO = $2060
     const uword MIP_TX_IDLE = $2066
     const uword MIP_SEND_BYTE = $7600
+    const uword MIP_EXEC_BANK = $7609
     const uword MIP_DNS_START = $760f
     const uword MIP_RECV_BLOCK = $7621
 
@@ -146,8 +156,16 @@ socket {
         mip_fd = $ff
         mip_lfd = $ff
         copy_stub()
-        ; from the SD card, or already in memory (etherload -b 42000 ETH.BIN)
+        ; from the SD card, or already in memory (etherload -b 12000 ETH1.BIN)
+        info_buffer[0] = 0
         if not mega65_files.load(mip_file, MIP_LOAD) and not mip_loaded() {
+            errno = ENODEV
+            return false
+        }
+        ; a build for another place (the stock ETH.BIN, for bank 4, says 0
+        ; here) would have its DMA write there
+        if mipcall(MIP_EXEC_BANK, 0, 0, 0, 0) != MIP_BANK {
+            void strings.copy(iso:"eth1.bin is not mega-ip for bank 1", info_buffer)
             errno = ENODEV
             return false
         }
@@ -763,14 +781,14 @@ _end    ldx  #3
         plp
         rts
 
-; CPU $2000-$7fff to $42000 (offset $40000, blocks 1-3); the KERNAL stays at $e000.
+; CPU $2000-$7fff to $12000 (offset $10000, blocks 1-3); the KERNAL stays at $e000.
 ; Interrupts stay off until the program is mapped back: the KERNAL's
 ; interrupt handler would run (and could MAP) with mega-ip in place of
 ; the program.  The callers restore the I flag.
 mip_map_in
         sei
-        lda  #$00
-        ldx  #$e4
+        lda  #<((p8b_socket.p8c_MIP_LOAD - $2000) >> 8)
+        ldx  #$e0 | ((p8b_socket.p8c_MIP_LOAD - $2000) >> 16)
         ldy  #$00
         ldz  #$83
         map
@@ -803,6 +821,7 @@ mip_save    .fill 4
         .here
 mip_stub_end
         .cerror mip_stub_end - mip_stub_start > 256, "the stub is over 256 bytes"
+        .cerror (p8b_socket.p8c_MIP_LOAD & $ffff) != $2000 || (p8b_socket.p8c_MIP_LOAD >> 16) != p8b_socket.p8c_MIP_BANK, "MIP_LOAD must be $2000 in bank MIP_BANK (mega-ip's DMA)"
         .cpu "default"
     }}
 }

@@ -13,10 +13,10 @@
 #   XEMU_HOST   run it all on that host over ssh (Xemu and nettestd), with
 #               the files in XEMU_DIR there (libnet_m65); the program must
 #               then be built with SERVER=that host's address
-#   ETH_BIN     mega-ip's ETH.BIN (build/ETH.BIN)
+#   ETH_BIN     mega-ip's ETH1.BIN (build/ETH1.BIN)
 #   LOG         nettestd's log (build/nettest.log); TIMEOUT seconds (400)
 #
-# The program and ETH.BIN go into a directory that Xemu gives the MEGA65
+# The program and ETH1.BIN go into a directory that Xemu gives the MEGA65
 # as its SD card (-hdosvirt -hdosdir).  Xemu runs without a window
 # (-headless) and in real time: mega-ip's timers count frames.
 #
@@ -25,18 +25,18 @@ PRG=${1:-build/nettestm65.prg}
 LOG=${LOG:-build/nettest.log}
 TIMEOUT=${TIMEOUT:-400}
 PORT=${PORT:-6464}
-ETH_BIN=${ETH_BIN:-build/ETH.BIN}
+ETH_BIN=${ETH_BIN:-build/ETH1.BIN}
 HERE=$(dirname "$0")
 
 if [ -n "$XEMU_HOST" ]; then
     DIR=${XEMU_DIR:-libnet_m65}
     ssh "$XEMU_HOST" "mkdir -p $DIR/sd" || exit 2
     scp -q "$PRG" "$XEMU_HOST:$DIR/sd/test.prg" &&
-        scp -q "$ETH_BIN" "$XEMU_HOST:$DIR/sd/ETH.BIN" &&
+        scp -q "$ETH_BIN" "$XEMU_HOST:$DIR/sd/ETH1.BIN" &&
         scp -q "$HERE/nettestd.py" "$HERE/xemu_nettest.sh" "$XEMU_HOST:$DIR/" || exit 2
     # the remote login shell may not be bash
     ssh "$XEMU_HOST" bash -c "'cd $DIR && XMEGA65=${XMEGA65:-xmega65} XEMU_TAP=${XEMU_TAP:-tap0} \
-        LOG=nettest.log TIMEOUT=$TIMEOUT PORT=$PORT ETH_BIN=sd/ETH.BIN \
+        LOG=nettest.log TIMEOUT=$TIMEOUT PORT=$PORT ETH_BIN=sd/ETH1.BIN \
         ./xemu_nettest.sh sd/test.prg $*'"
     rc=$?
     scp -q "$XEMU_HOST:$DIR/nettest.log" "$LOG"
@@ -50,8 +50,8 @@ XEMU_LOG=${XEMU_LOG:-$(dirname "$LOG")/xemu.log}
 SD=$(dirname "$LOG")/xemu-sd
 mkdir -p "$SD"
 cp "$PRG" "$SD/test.prg"
-[ "$(cd "$(dirname "$ETH_BIN")" && pwd)/$(basename "$ETH_BIN")" = "$(cd "$SD" && pwd)/ETH.BIN" ] ||
-    cp "$ETH_BIN" "$SD/ETH.BIN" || exit 2
+[ "$(cd "$(dirname "$ETH_BIN")" && pwd)/$(basename "$ETH_BIN")" = "$(cd "$SD" && pwd)/ETH1.BIN" ] ||
+    cp "$ETH_BIN" "$SD/ETH1.BIN" || exit 2
 
 python3 "$HERE/nettestd.py" --port "$PORT" --exit-on-done --timeout "$TIMEOUT" "$@" > "$LOG" 2>&1 &
 SRV=$!

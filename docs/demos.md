@@ -29,7 +29,7 @@ name; without it that test skips.
 | Command | What it does |
 |---------|--------------|
 | `make` | Build every program for the C64, the X16 and the MEGA65, and a disk image |
-| `make build/ETH.BIN` | Build mega-ip's `ETH.BIN` for the MEGA65 from `MEGAIP_DIR` (default `../mega-ip`) |
+| `make build/ETH1.BIN` | Build mega-ip's `ETH1.BIN` (for bank 1) for the MEGA65 from `MEGAIP_DIR` (default `../mega-ip`, its `prog8` branch) |
 | `make check` | Check every program with both compilers (`p8c` and `prog8c`) |
 | `make clean` | Empty `build/` |
 
@@ -81,9 +81,9 @@ files to the SD card the same way; it needs `ETHLOAD.M65` in the card's
 root, one of the MEGA65's system files.  Allow both tools through the
 Mac's firewall (they get the MEGA65's answers on UDP port 4510).
 
-`ETH.BIN` (`make build/ETH.BIN`) must be on the SD card in capitals,
+`ETH1.BIN` (`make build/ETH1.BIN`) must be on the SD card in capitals,
 next to the `*.M65` files (with a card reader, or `mega65_ftp -e -c 'lcd
-build' -c 'put ETH.BIN' -c exit`).  Then, with the MEGA65 listening:
+build' -c 'put ETH1.BIN' -c exit`).  Then, with the MEGA65 listening:
 
 ```
 make run-m65-nettest M65_ADDRESS=192.168.1.65 M65_GATEWAY=192.168.1.1 \
@@ -100,7 +100,7 @@ MEGA65 no longer listens: SHIFT + £ again before the next one.
 `build/nettestm65.prg` is nettest for the MEGA65.  Xemu's `xmega65`
 emulates its Ethernet on a TAP device, on Linux only
 ([drivers](drivers.md#mega-ip-mega65-ethernet)).  The script puts the
-program and `ETH.BIN` in a directory Xemu gives the MEGA65 as its SD card
+program and `ETH1.BIN` in a directory Xemu gives the MEGA65 as its SD card
 (`-hdosvirt -hdosdir`) and runs Xemu without a window.  With
 `XEMU_HOST` it copies them to that host and runs it all there over ssh;
 the program then needs that host's address as `SERVER`:
