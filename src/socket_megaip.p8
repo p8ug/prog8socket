@@ -673,6 +673,9 @@ mip_call
         stx  mip_x
         sty  mip_y
         stz  mip_z
+        php
+        pla
+        sta  mip_p
         jsr  mip_map_in
         lda  mip_a
         ldx  mip_x
@@ -685,6 +688,13 @@ mip_call
         sty  mip_y
         stz  mip_z
         jsr  mip_map_out
+        pla                     ; mega-ip's flags, with the caller's I flag
+        and  #$fb
+        sta  mip_flags
+        lda  mip_p
+        and  #$04
+        ora  mip_flags
+        pha
         lda  mip_a
         ldx  mip_x
         ldy  mip_y
@@ -693,6 +703,7 @@ mip_call
 _go     jmp  (mip_target)
 
 mip_send
+        php
         jsr  mip_map_in
         ldx  #3
 -       lda  $45,x
@@ -727,10 +738,16 @@ _end    ldx  #3
         sta  $45,x
         dex
         bpl  -
-        jmp  mip_map_out
+        jsr  mip_map_out
+        plp
+        rts
 
-; CPU $2000-$7fff to $42000 (offset $40000, blocks 1-3); the KERNAL stays at $e000
+; CPU $2000-$7fff to $42000 (offset $40000, blocks 1-3); the KERNAL stays at $e000.
+; Interrupts stay off until the program is mapped back: the KERNAL's
+; interrupt handler would run (and could MAP) with mega-ip in place of
+; the program.  The callers restore the I flag.
 mip_map_in
+        sei
         lda  #$00
         ldx  #$e4
         ldy  #$00
@@ -759,6 +776,8 @@ mip_a       .byte 0
 mip_x       .byte 0
 mip_y       .byte 0
 mip_z       .byte 0
+mip_flags   .byte 0
+mip_p       .byte 0
 mip_save    .fill 4
         .here
 mip_stub_end

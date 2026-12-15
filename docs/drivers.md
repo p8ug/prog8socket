@@ -382,6 +382,12 @@ Tested on a MEGA65 and in Xemu (Linux, a TAP device).
   byte at a time with mega-ip's send-byte call, `recv()` takes up to 255
   bytes a call into the caller's buffer (its 32-bit pointers reach bank
   0 whatever is mapped).
+- **Interrupts are off during each call into mega-ip** (the stub's
+  `sei`, the caller's flag back after).  With them on, the KERNAL's
+  interrupt handler ran with mega-ip mapped in place of the program, and
+  in Xemu nettest stopped at a random test in 2 runs of 3, the CPU in
+  the KERNAL (not seen on the machine, but the same can happen there).
+  mega-ip's own `php`/`sei`/`plp` never turns them on.
 - **Nothing runs in the background.**  `recv()`, `send()` and the waits
   call mega-ip's poll, which takes in what arrived, answers ARP and ping,
   and sends what is queued.  A program that does not call the library
@@ -407,7 +413,9 @@ Tested on a MEGA65 and in Xemu (Linux, a TAP device).
   and a name gets `EHOSTUNREACH`).  The server: the one DHCP names, or
   with a static address `MEGAIP_DNS_SERVER` (`socket.mip_dns`); with
   none, mega-ip's own, 8.8.8.8, through the gateway (no server and no
-  gateway: `EHOSTUNREACH` at once).  A name not found is `EHOSTUNREACH`,
+  gateway: `EHOSTUNREACH` at once), which knows no names that only the
+  LAN's server has: nettest's "by name" test with such a `SERVER_NAME`
+  needs `M65_DNS`.  A name not found is `EHOSTUNREACH`,
   no answer in 10 seconds `ETIMEDOUT`.  Names up to 127 characters.  On
   the machine, through the LAN's server: a LAN name in 1 frame, a name
   on the Internet in about 20, a name not found in about 20.
