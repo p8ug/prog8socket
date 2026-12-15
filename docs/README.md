@@ -7,6 +7,7 @@ on 8-bit Commodore machines.
 |----------|---------------|
 | [Getting started](getting-started.md) | Adding the library to a program, compiler flags, a first program |
 | [API reference](api.md) | Every subroutine, constant and error code |
+| [MEGA65](mega65.md) | MEGA65 networking: the memory mega-ip takes, pitfalls, testing on the machine and in Xemu |
 | [Drivers](drivers.md) | Choosing a driver; the Ultimate (UCI), Calypso, ZiModem, WiC64 and MEGA65 (mega-ip) drivers: limits, firmware behavior, feature switches |
 | [Serial design](serial-design.md) | The serial driver design (ZiModem, later SwiftLink), and ZiModem as seen on the X16 card |
 | [Demos and tools](demos.md) | The example programs in `demo/`, the host side test servers and the test runs |

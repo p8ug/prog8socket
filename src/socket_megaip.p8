@@ -12,7 +12,8 @@
 ;     itself is: a stub in $1e00-$1eff (free memory of the KERNAL's) maps
 ;     it in, calls it and maps the program back (the MAP that p8p8's start
 ;     set: nothing in the lower half, the KERNAL at $e000)
-;   - one TCP connection, so MAX_CONNECTIONS is 1.  No UDP.  listen()
+;   - one TCP connection, so MAX_CONNECTIONS is 1.  No UDP.  After the
+;     peer's FIN send() goes on (half-close: mega-ip's CLOSE_WAIT).  listen()
 ;     (MEGAIP_LISTEN) arms mega-ip's listener whenever that connection is
 ;     free; accept() gives the one it takes a socket of its own, and the
 ;     listener is armed again once that connection, or one connect() made
@@ -21,6 +22,11 @@
 ;     host names by DNS (MEGAIP_DNS, MEGAIP_DNS_SERVER)
 ;   - mega-ip counts its ARP timeout in polls, not in time: connect()
 ;     polls once a frame while it waits for ARP
+;   - mega-ip overwrites zero page $fb-$fe (its receive-ring pointer)
+;     without saving it: p8p8's P8ZP_SCRATCH_W1/W2.  Scratch may be
+;     clobbered by a call, so the stub does not save them; the first
+;     place to look if something is corrupted around a socket call
+;     (docs/mega65.md)
 ;   - nothing runs in the background: recv(), send() and the waits call
 ;     the stack's poll, which handles what arrived and sends what is
 ;     queued.  Its timers count raster lines
@@ -118,6 +124,7 @@ socket {
     ubyte mip_lfd = $ff                         ; the listening socket
     bool mip_closed                             ; the peer closed (FIN, or the stack says closed)
     bool mip_reset                              ; RST, or sends that were never acknowledged
+    bool mip_down                               ; no connection left at all (not only the peer's FIN)
     ubyte mip_ret_x                             ; X, Y and Z of the last call
     ubyte mip_ret_y
     ubyte mip_ret_z
@@ -318,6 +325,7 @@ socket {
         void mipcall(MIP_SET_REMOTE_PORT, msb(port), lsb(port), 0, 0)
         mip_closed = false
         mip_reset = false
+        mip_down = false
         ; the next local port, 49152-65535; mega-ip's connect start adds 1
         mip_port++
         if mip_port < $c000
@@ -407,9 +415,14 @@ socket {
         mip_events++
         if st == 1 or st & (EV_PEER_FIN | EV_LOCAL_CLOSE | EV_TIMEWAIT_DONE) != 0
             mip_closed = true
+        ; the peer's FIN alone leaves the connection open for sending
+        ; (CLOSE_WAIT): half-close
+        if st == 1 or st & (EV_LOCAL_CLOSE | EV_TIMEWAIT_DONE) != 0
+            mip_down = true
         if st & (EV_RST | EV_TX_TIMEOUT | EV_CONNECT_FAIL) != 0 {
             mip_closed = true
             mip_reset = true
+            mip_down = true
         }
     }
 
@@ -417,13 +430,18 @@ socket {
     sub send(ubyte fd, uword buf, uword size) -> uword {
         if not valid_fd(fd)
             return SOCKET_ERROR
-        if sock_state[fd] != STATE_CONNECTED or fd != mip_fd {
+        ; after the peer's FIN (STATE_EOF) sending goes on: half-close
+        if (sock_state[fd] != STATE_CONNECTED and sock_state[fd] != STATE_EOF) or fd != mip_fd {
             errno = ENOTCONN
             return SOCKET_ERROR
         }
         poll()
         if mip_reset {
             errno = ECONNRESET
+            return SOCKET_ERROR
+        }
+        if mip_down {
+            errno = ENOTCONN
             return SOCKET_ERROR
         }
         if size > MAX_SEND
@@ -502,6 +520,7 @@ socket {
             void mipcall(MIP_FORCE_CLOSE, 0, 0, 0, 0)
             mip_closed = false
             mip_reset = false
+            mip_down = false
             arm_listen()
         }
         if socket_features.MEGAIP_LISTEN and fd == mip_lfd {
@@ -547,6 +566,7 @@ socket {
             return
         mip_closed = false
         mip_reset = false
+        mip_down = false
         void mipcall(MIP_LISTEN_START, msb(sock_port[mip_lfd]), lsb(sock_port[mip_lfd]), 0, 0)
     }
 
@@ -586,6 +606,7 @@ socket {
         ; what came with the handshake (data and a FIN, or a reset)
         mip_closed = false
         mip_reset = false
+        mip_down = false
         if st != 1
             note_status(st)
         mip_fd = newfd

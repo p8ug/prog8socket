@@ -393,7 +393,11 @@ Tested on a MEGA65 and in Xemu (Linux, a TAP device).
   and sends what is queued.  A program that does not call the library
   for a while leaves frames in the controller (it holds three).
 - **One connection,** so `MAX_CONNECTIONS` is 1 (`EMFILE` for a second
-  one).  TCP only: no UDP; half-close is not done yet.
+  one).  TCP only: no UDP.
+- **Half-close:** after the peer's FIN, `recv()` returns 0 and `send()`
+  goes on (mega-ip's CLOSE_WAIT); `close()` then sends the FIN once what
+  is queued has been acknowledged.  `send()` fails only after a reset
+  (`ECONNRESET`) or once the connection is gone (`ENOTCONN`).
 - **`listen()`** (`socket_features.MEGAIP_LISTEN`, on by default; off:
   `EOPNOTSUPP`) uses mega-ip's listener, on that one connection: one
   listening socket (`EADDRINUSE` for a second), and a connection is taken
@@ -448,8 +452,8 @@ SD card image shows the MEGA65's onboarding screen and waits for a key:
 start it once with a window, or copy sector 1 (the config sector) of an
 image that has been through it.
 
-nettest on a MEGA65 (static address, 100 Mbit LAN): 25 pass with
-`SERVER_NAME` (DNS), 12 skip (UDP, several connections, half-close),
+nettest on a MEGA65 (static address, 100 Mbit LAN): 26 pass with
+`SERVER_NAME` (DNS), 11 skip (UDP, several connections),
 the whole run in about
 14 seconds; 32 KB down in 15 frames, up in 17 (about 100 KB/s or more
 each way).  A 5 minute soak on the machine: 12735 cycles, none failed
