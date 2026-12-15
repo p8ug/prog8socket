@@ -4,10 +4,11 @@
 ; for BASIC 65 (public domain), loaded as a binary from the SD card.
 ;
 ; mega-ip specifics:
-;   - ETH1.BIN, mega-ip built for bank 1 (make build/ETH1.BIN; the stock
-;     ETH.BIN for BASIC runs from bank 4 and is refused), is loaded from
-;     the SD card's current directory to $13000 by init(), unless it is not
-;     there and mega-ip is in memory already (etherload -b 12000 ETH1.BIN).
+;   - ETHML.BIN, mega-ip built for bank 1 without what only BASIC uses
+;     (make build/ETHML.BIN; the stock ETH.BIN for BASIC runs from bank 4
+;     and is refused), is loaded from the SD card's current directory to
+;     $12000 by init(), unless it is not there and mega-ip is in memory
+;     already (etherload -b 12000 ETHML.BIN).
 ;     Its code and buffers take $12000-$195ff, in BASIC's variable space
 ;     (a compiled program has none): keep other data out of it.  Banks 4
 ;     and 5 stay the program's (mega65_fb, mega65_tiles)
@@ -51,14 +52,14 @@ socket {
     const uword MAX_SEND = 1024
     const uword MAX_RECV = 1024
 
-    ; where ETH1.BIN goes: CPU $2000 is mapped to it.  It must be $2000 in
+    ; where ETHML.BIN goes: CPU $2000 is mapped to it.  It must be $2000 in
     ; the bank of EXEC_BANK: mega-ip's DMA lists name its own buffers as
     ; that bank and their CPU address (loaded at $13000 its DMA went to
     ; $12xxx and nothing worked)
     const long MIP_LOAD = $12000
     ; the bank the build was made for (its DMA lists name it): EXEC_BANK
     const ubyte MIP_BANK = 1
-    str mip_file = "eth1.bin"
+    str mip_file = "ethml.bin"
 
     ; the entry points, at their CPU addresses while mega-ip is mapped in
     const uword MIP_INIT = $2000
@@ -156,16 +157,16 @@ socket {
         mip_fd = $ff
         mip_lfd = $ff
         copy_stub()
-        ; from the SD card, or already in memory (etherload -b 12000 ETH1.BIN)
+        ; from the SD card, or already in memory (etherload -b 12000 ETHML.BIN)
         info_buffer[0] = 0
         if not mega65_files.load(mip_file, MIP_LOAD) and not mip_loaded() {
             errno = ENODEV
             return false
         }
         ; a build for another place (the stock ETH.BIN, for bank 4, says 0
-        ; here) would have its DMA write there
-        if mipcall(MIP_EXEC_BANK, 0, 0, 0, 0) != MIP_BANK {
-            void strings.copy(iso:"eth1.bin is not mega-ip for bank 1", info_buffer)
+        ; here) would have its DMA write there.  $80: the ML-only build.
+        if mipcall(MIP_EXEC_BANK, 0, 0, 0, 0) != MIP_BANK | $80 {
+            void strings.copy(iso:"ethml.bin is not mega-ip ml for bank 1", info_buffer)
             errno = ENODEV
             return false
         }

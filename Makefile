@@ -47,12 +47,12 @@ PCCARGSCX16=-srcdirs build/gen:demo:demo/cx16:src:src/cx16 -asmlist -target cx16
 PCCARGSCX16ZI=-srcdirs build/gen:demo:demo/cx16zi:demo/cx16:src:src/cx16 -asmlist -target cx16
 # the C64 with the WiC64 (user port) in place of the Ultimate's UCI
 PCCARGSC64WIC=-srcdirs build/gen:demo:demo/c64wic:demo/c64:src:src/c64 -asmlist -target c64
-# the MEGA65: its Ethernet with mega-ip (ETH1.BIN, built for bank 1).  build/genm65 holds a
+# the MEGA65: its Ethernet with mega-ip (ETHML.BIN, built for bank 1, ML only).  build/genm65 holds a
 # socket_features.p8 with the static address of M65_ADDRESS
 PCCARGSM65=-srcdirs build/genm65:build/gen:demo:demo/mega65:src:src/mega65 -asmlist -target mega65
 
 # mega-ip's sources (github.com/mega65-c65/mega-ip, with the bank settings
-# of its local branch prog8), for ETH1.BIN
+# and ML_ONLY switch of its local branch prog8), for ETHML.BIN
 MEGAIP_DIR ?= ../mega-ip
 # the MEGA65's address (gateway, DNS server) when the network has no DHCP;
 # empty: DHCP
@@ -116,12 +116,13 @@ $(M65FEATURES): src/socket_features.p8 FORCE | build
 
 # mega-ip, the MEGA65's TCP/IP stack, loaded by the driver from the SD card:
 # built for bank 1 ($12000, BASIC's variable space), not the stock bank 4,
-# so that banks 4 and 5 stay the program's (docs/mega65.md)
+# so that banks 4 and 5 stay the program's, and without what only BASIC
+# uses, for room in mega-ip's window (docs/mega65.md)
 MEGAIP_BANK1 = -D EXEC_BANK=1 -D RING_BUFFER_BANK=1 -D 'RING_BUFFER_BASE=$$8000' \
-	-D 'TCP_OOO_BUFFER_BASE=$$9000'
-build/ETH1.BIN: $(wildcard $(MEGAIP_DIR)/src/*.asm) | build
+	-D 'TCP_OOO_BUFFER_BASE=$$9000' -D ML_ONLY=1
+build/ETHML.BIN: $(wildcard $(MEGAIP_DIR)/src/*.asm) | build
 	@test -f $(MEGAIP_DIR)/src/eth.asm || { echo "no mega-ip in $(MEGAIP_DIR): set MEGAIP_DIR"; exit 1; }
-	@grep -q '^ *\.weak' $(MEGAIP_DIR)/src/eth.asm || { echo "$(MEGAIP_DIR) has no bank settings: mega-ip's prog8 branch"; exit 1; }
+	@grep -q '^ML_ONLY = 0' $(MEGAIP_DIR)/src/eth.asm || { echo "$(MEGAIP_DIR) has no ML_ONLY switch: mega-ip's prog8 branch"; exit 1; }
 	64tass $(MEGAIP_DIR)/src/eth.asm --nostart -q $(MEGAIP_BANK1) -o $@
 
 # syntax / semantic check of every program with both compilers
@@ -185,15 +186,15 @@ run-vice-soak: build/soakc64wic.prg
 # the socket tests in Xemu on the MEGA65's Ethernet (tools/xemu_nettest.sh:
 # Linux, a TAP device; XEMU_HOST=host runs it there over ssh, with
 # SERVER=that host's address)
-run-xemu-nettest: build/nettestm65.prg build/ETH1.BIN
+run-xemu-nettest: build/nettestm65.prg build/ETHML.BIN
 	PORT=$(PORT) tools/xemu_nettest.sh build/nettestm65.prg
 
-run-xemu-soak: build/soakm65.prg build/ETH1.BIN
+run-xemu-soak: build/soakm65.prg build/ETHML.BIN
 	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
 		tools/xemu_nettest.sh build/soakm65.prg --soak-minutes $(SOAK_MINUTES)
 
 # the socket tests on a MEGA65 over Ethernet (tools/m65_nettest.sh, with
-# etherload; ETH1.BIN on its SD card; SHIFT + POUND before each run)
+# etherload; ETHML.BIN on its SD card; SHIFT + POUND before each run)
 run-m65-nettest: build/nettestm65.prg
 	PORT=$(PORT) tools/m65_nettest.sh build/nettestm65.prg
 

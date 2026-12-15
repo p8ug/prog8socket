@@ -31,7 +31,7 @@ the Calypso when there is one and the serial card otherwise.
 | X16 | Calypso board | `socket_calypso` |
 | X16 | Serial / WiFi card with ZiModem | `socket_zimodem` |
 | C64 | WiC64 (user port), also emulated by VICE | `socket_wic64` |
-| MEGA65 | Its Ethernet, with mega-ip (`ETH1.BIN`), also emulated by Xemu | `socket_megaip` |
+| MEGA65 | Its Ethernet, with mega-ip (`ETHML.BIN`), also emulated by Xemu | `socket_megaip` |
 
 `socket_platform` imports each target's default: `socket_uci` on the C64
 and C128, `socket_calypso` on the X16, `socket_megaip` on the MEGA65.  So a program that does `%import
@@ -363,21 +363,23 @@ The MEGA65 has an Ethernet controller (the 45E100), not a network
 processor: the TCP/IP stack runs on the machine.  This driver uses
 [mega-ip](https://github.com/mega65-c65/mega-ip), Scott Hutter's stack
 for BASIC 65 (64tass, public domain), as a binary built to run from bank
-1: `ETH1.BIN`.
+1 and without what only BASIC uses: `ETHML.BIN`.
 Tested on a MEGA65 and in Xemu (Linux, a TAP device).
 
-- **`ETH1.BIN`** must be on the SD card, in the program's directory:
+- **`ETHML.BIN`** must be on the SD card, in the program's directory:
   `init()` loads it to `$12000` (bank 1, BASIC's variable space) with the
   hypervisor, and fails with `ENODEV` without it, or with a build for
-  another bank (the stock `ETH.BIN` runs from bank 4).  Its name on the
-  card must be in capitals, `ETH1.BIN`: the hypervisor finds only files
-  whose long name is all uppercase (a file copied as `eth1.bin` is not
-  found; Xemu's virtual SD card does not mind).  `make build/ETH1.BIN`
+  another bank or ABI (the stock `ETH.BIN` runs from bank 4).  Its name on
+  the card must be in capitals, `ETHML.BIN`: the hypervisor finds only
+  files whose long name is all uppercase (a file copied as `ethml.bin` is
+  not found; Xemu's virtual SD card does not mind).  `make build/ETHML.BIN`
   builds it from the mega-ip sources in `MEGAIP_DIR` (default
-  `../mega-ip`, its local `prog8` branch, which takes the banks from the
-  command line).  Its code and buffers take `$12000-$195FF`: keep other
-  data out of them.  Banks 4 and 5 are the program's (why, and what it
-  means for p8p8's modules: [mega65.md](mega65.md#why-bank-1)).
+  `../mega-ip`, its local `prog8` branch, which takes the banks and
+  `ML_ONLY` from the command line).  Its code and buffers take
+  `$12000-$195FF`: keep other data out of them.  Banks 4 and 5 are the
+  program's (why, and what it means for p8p8's modules:
+  [mega65.md](mega65.md#why-bank-1); what the ML-only build leaves out:
+  [mega65.md](mega65.md#the-ml-only-build)).
   `driver_info()` is its ABI version, "mega-ip abi 1.0".
 - **The calls:** mega-ip runs with CPU `$2000-$7FFF` mapped to `$12000`,
   where the program itself is.  `init()` copies a stub of 183 bytes to

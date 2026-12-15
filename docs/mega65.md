@@ -10,15 +10,17 @@ reference (limits, feature switches, results) is in
 ## The pieces
 
 - **mega-ip** (Scott Hutter's TCP/IP stack for BASIC 65, public domain)
-  is built with 64tass into **`ETH1.BIN`** (`make build/ETH1.BIN`, from
+  is built with 64tass into **`ETHML.BIN`** (`make build/ETHML.BIN`, from
   `MEGAIP_DIR`, default `../mega-ip`): mega-ip built to run from bank 1
-  instead of the stock bank 4 (see [below](#why-bank-1)).  It needs
-  mega-ip's local `prog8` branch, which lets 64tass's `-D` choose the
-  banks.  It is a binary blob with a jump table; the program never links
-  it.
-- **`src/socket_megaip.p8`** loads `ETH1.BIN` in `init()`, and calls it
-  through a small stub that maps it in and out.  It refuses a build for
-  another bank, such as the stock `ETH.BIN` (`ENODEV`).
+  instead of the stock bank 4 (see [below](#why-bank-1)), and without
+  what only BASIC uses ([the ML-only build](#the-ml-only-build)).  It
+  needs mega-ip's local `prog8` branch, which lets 64tass's `-D` choose
+  the banks and `ML_ONLY`.  It is a binary blob with a jump table; the
+  program never links it.
+- **`src/socket_megaip.p8`** loads `ETHML.BIN` in `init()`, and calls it
+  through a small stub that maps it in and out.  It refuses any other
+  build, such as the stock `ETH.BIN` or the earlier `ETH1.BIN`
+  (`ENODEV`).
 - The **MEGA65's Ethernet controller** (45E100) has no TCP of its own,
   unlike the C64 Ultimate or the Calypso: everything runs on the 45GS02,
   and only while the program calls the library.
@@ -31,7 +33,7 @@ out of these.
 
 | Physical | What | Notes |
 |---|---|---|
-| `$12000-$177BF` | mega-ip's code, jump tables, state | `ETH1.BIN` is loaded here (about 22 KB; `$12000-$177C9` today) |
+| `$12000-$177BF` | mega-ip's code, jump tables, state | `ETHML.BIN` is loaded here (about 22 KB, `$12000-$177C9`) |
 | `$17600-$177BF` | mega-ip's ML jump table | part of the above |
 | `$177C0-$177FF` | mega-ip's ML call staging area | |
 | `$17800-$17FFF` | mega-ip's send ring (2 KB) | |
@@ -65,43 +67,60 @@ receive ring and the saved segment can be anywhere in the bank and follow
 at `$18000`.  `mega65_fb`'s cells moved to `$1A000` instead (p8p8 lib
 branch `fb-cells-1a000`).
 
-The build (`make build/ETH1.BIN`):
+The build (`make build/ETHML.BIN`):
 
 ```
 64tass eth.asm --nostart -D EXEC_BANK=1 -D RING_BUFFER_BANK=1 \
-    -D 'RING_BUFFER_BASE=$8000' -D 'TCP_OOO_BUFFER_BASE=$9000' -o ETH1.BIN
+    -D 'RING_BUFFER_BASE=$8000' -D 'TCP_OOO_BUFFER_BASE=$9000' \
+    -D ML_ONLY=1 -o ETHML.BIN
 ```
 
-It differs from the stock build in 26 bytes, all of them those banks and
-bases.  The driver maps CPU `$2000-$7FFF` to `$12000` (MAP A=`$00`
-X=`$E1`), and checks at build time that its load address is `$2000` in
-the bank it expects.  mega-ip's ML table entry `$7609` returns the bank a
-build was made for (0 in builds from before it), and `init()` refuses
-anything but 1.
+Without `ML_ONLY` (the first bank 1 build, `ETH1.BIN`) it differs from
+the stock build in 26 bytes, all of them those banks and bases.  The
+driver maps CPU `$2000-$7FFF` to `$12000` (MAP A=`$00` X=`$E1`), and
+checks at build time that its load address is `$2000` in the bank it
+expects.  mega-ip's ML table entry `$7609` returns the bank a build was
+made for, plus `$80` in the ML-only build (0 in builds from before it),
+and `init()` refuses anything but `$81`.
 
 Tested: nettest and a 5 minute soak on a MEGA65 and in Xemu, and a
 program that drew on both `mega65_fb` pages, ran traffic and loaded a
 file into bank 4 during a connection: pages, cells and data all intact.
 
-### Room to grow
+### The ML-only build
 
 What limits mega-ip is the window, not bank 1.  Everything it reaches with
-the CPU must fit in CPU `$2000-$7FFF` (24 KB, `$12000-$17FFF`), and that
-is nearly full (the stock `ETH.BIN` has the same limit):
+the CPU must fit in CPU `$2000-$7FFF` (24 KB, `$12000-$17FFF`).  The stock
+build fills it but for about 360 bytes.  `-D ML_ONLY=1` leaves out the
+code no machine-language caller needs, about 1.3 KB: the BASIC string
+calls (`ETH_TCP_SEND`, `ETH_TCP_SEND_STRING`, the BASIC string DNS
+calls), PETSCII translation, the byte-at-a-time receive (`RBUF_GET`), the
+staged call path (`ETH_ML_CALL_STAGED`), `ETH_INIT_ML_SAFE`, and the
+getters for the gateway, netmask, DNS server and remote address (the
+driver can read those in bank 1 itself).  Their jump table entries stay
+where they are and return zero, so the other entries keep their
+addresses.
+
+What was left out was found by reachability: everything the driver's
+calls cannot reach, through calls, jumps, branches, references and
+running on into the next label (also through mega-ip's inline DMA lists,
+`sta $D707` followed by the list).  The builds without `ML_ONLY` are
+byte for byte what they were.
 
 | CPU | What | Free |
 |---|---|---|
-| `$2000-$7534` | public jump table, state, two 1600-byte packet buffers, code | |
-| `$7535-$75FF` | | 203 bytes |
-| `$7600-$7722` | ML jump table and the routines after it | |
-| `$7723-$77BF` | | 157 bytes |
+| `$2000-$70CD` | public jump table, state, two 1600-byte packet buffers, code | |
+| `$70CE-$75FF` | | 1330 bytes |
+| `$7600-$768F` | ML jump table and the routines after it | |
+| `$7690-$77BF` | | 304 bytes |
 | `$77C0-$77FF` | ML call staging area | |
 | `$7800-$7FFF` | send ring (2 KB) | |
 
-So about 360 bytes for new code, in two pieces (as of December 2026).
-Bank 1 has room after mega-ip: `$19600-$19FFF`, and `$1B000-$1F7FF` past
-`mega65_fb`'s cells.  But only what mega-ip reaches by DMA can use it: the
-receive ring and the saved segment, which `-D` can make bigger or move.
+So about 1.6 KB for new code (as of December 2026), against 360 bytes in
+the stock build.  Bank 1 has room after mega-ip: `$19600-$19FFF`, and
+`$1B000-$1F7FF` past `mega65_fb`'s cells.  But only what mega-ip reaches
+by DMA can use it: the receive ring and the saved segment, which `-D` can
+make bigger or move.
 
 If a feature needs more room for code, in order of effort:
 
@@ -200,8 +219,8 @@ one call, not lost.
   wait until `$D7FE` bit 7 is clear before reading (mega-ip does; the
   driver does too, for its random local port).
 - **Hyppo's file load finds only names that are all capitals** on the SD
-  card (the long name, as the PC wrote it): `eth1.bin` is not found,
-  `ETH1.BIN` is.  Xemu's virtual SD card does not care, so this shows only
+  card (the long name, as the PC wrote it): `ethml.bin` is not found,
+  `ETHML.BIN` is.  Xemu's virtual SD card does not care, so this shows only
   on the machine.
 - **The MAC address** comes from the SD card's config sector; Xemu's may
   hold none, and frames sent from MAC 0 are dropped by a Linux bridge.
@@ -245,9 +264,9 @@ mega65-tools, also inside M65Connect):
 
 Copying files to the SD card: `mega65_ftp -e` (and `etherload -b`, which
 halts the machine) need `ETHLOAD.M65` in the card's root, one of the
-MEGA65's system files (`mega65_ftp -i <address> -c 'put ETH1.BIN'` from
+MEGA65's system files (`mega65_ftp -i <address> -c 'put ETHML.BIN'` from
 `build/`; it worked once the firewall let it through).  Or use a card
-reader.  `ETH1.BIN` goes next to the `*.M65` files, in capitals.
+reader.  `ETHML.BIN` goes next to the `*.M65` files, in capitals.
 
 In this project, with the MEGA65 listening:
 
@@ -278,7 +297,7 @@ of Xemu, which has `-ethertap`.  Ours runs on a Linux host on the LAN:
   ```
 
   `-hdosvirt -hdosdir sd` makes a host directory the SD card for file
-  loads (`ETH1.BIN` goes there).  `-dumpscreen` writes the screen as text
+  loads (`ETHML.BIN` goes there).  `-dumpscreen` writes the screen as text
   when Xemu exits: the way to read a test's results.  Xemu's log ends
   with `CPU: Execution ended at PC=$xxxx`: where the program was when it
   was stopped (in the KERNAL around `$E1xx` is `READY.`, anywhere else is
