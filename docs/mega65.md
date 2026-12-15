@@ -36,14 +36,15 @@ out of these.
 | `$12000-$177BF` | mega-ip's code, jump tables, state | `ETHML.BIN` is loaded here (about 22 KB, `$12000-$177C9`) |
 | `$17600-$177BF` | mega-ip's ML jump table | part of the above |
 | `$177C0-$177FF` | mega-ip's ML call staging area | |
-| `$17800-$17FFF` | mega-ip's send ring (2 KB) | |
+| `$17800-$17FFF` | free in mega-ip's window, for its code to grow into | the send ring before it moved |
 | `$18000-$18FFF` | mega-ip's receive ring (4 KB) | |
 | `$19000-$195FF` | one saved out-of-order segment (1460 bytes) | |
+| `$19800-$19FFF` | mega-ip's send ring (2 KB) | aligned to its size |
 | `$01E00-$01EFF` | the driver's stub (copied in by `init()`) | free KERNAL memory, below the program; must stay outside `$2000-$7FFF` |
 | `$FFDE800-` | the controller's frame buffers | I/O, not RAM |
 | `$D6E0-$D6EF` | the controller's registers | MAC address at `$D6E9-$D6EE` |
 
-So, with networking: **bank 1 from `$12000` to `$195FF` belongs to
+So, with networking: **bank 1 from `$12000` to `$19FFF` belongs to
 mega-ip.**  That is BASIC 65's variable space, which a compiled program
 does not use (BASIC's variables are gone after the program).  Banks 4
 and 5 are all the program's.
@@ -62,9 +63,9 @@ DMA lists name its own buffers as `EXEC_BANK` and the buffer's CPU
 address: CPU `$2xxx` must be `$x2xxx` of its bank.  The first try loaded
 it at `$13000` (to keep clear of `mega65_fb`'s cells, then at `$12000`):
 its DMA went 4 KB low, no ARP reply was ever read, and every connect
-failed.  So mega-ip takes `$12000-$17FFF` for code and the send ring; the
-receive ring and the saved segment can be anywhere in the bank and follow
-at `$18000`.  `mega65_fb`'s cells moved to `$1A000` instead (p8p8 lib
+failed.  So mega-ip takes `$12000-$17FFF`, all of its window; the
+receive ring, the saved segment and the send ring can be anywhere in the
+bank and follow from `$18000`.  `mega65_fb`'s cells moved to `$1A000` instead (p8p8 lib
 branch `fb-cells-1a000`).
 
 The build (`make build/ETHML.BIN`):
@@ -72,7 +73,7 @@ The build (`make build/ETHML.BIN`):
 ```
 64tass eth.asm --nostart -D EXEC_BANK=1 -D RING_BUFFER_BANK=1 \
     -D 'RING_BUFFER_BASE=$8000' -D 'TCP_OOO_BUFFER_BASE=$9000' \
-    -D ML_ONLY=1 -o ETHML.BIN
+    -D ML_ONLY=1 -D TX_RING_BANK=1 -D 'TX_RING_BASE=$9800' -o ETHML.BIN
 ```
 
 Without `ML_ONLY` (the first bank 1 build, `ETH1.BIN`) it differs from
@@ -107,28 +108,46 @@ running on into the next label (also through mega-ip's inline DMA lists,
 `sta $D707` followed by the list).  The builds without `ML_ONLY` are
 byte for byte what they were.
 
+### The send ring out of the window
+
+`TX_RING_BANK` and `TX_RING_BASE` (`-D`; by default `$7800` of
+`EXEC_BANK`, the stock place) say where the send ring is.  mega-ip
+reaches it with a 28-bit pointer (`[$FB],z`, `$FB-$FE` saved and put
+back, as for the receive ring) instead of CPU addresses, so it can be
+outside the window.  `ETHML.BIN` has it at `$19800`, the 2 KB-aligned
+slot below `mega65_fb`'s cells, which frees `$7800-$7FFF` of the window.
+Build-time checks keep it clear of mega-ip's code, the receive ring and
+the saved segment.
+
+The pointer costs 70 bytes of code and a little time per queued byte; no
+difference showed in the benchmarks on the MEGA65 (download 16, upload
+23, both ways 22 jiffies for 32 KB, the same as with the ring in the
+window, on the same day).
+
+### Room in the window
+
+In `ETHML.BIN`:
+
 | CPU | What | Free |
 |---|---|---|
-| `$2000-$70CD` | public jump table, state, two 1600-byte packet buffers, code | |
-| `$70CE-$75FF` | | 1330 bytes |
+| `$2000-$7113` | public jump table, state, two 1600-byte packet buffers, code | |
+| `$7114-$75FF` | | 1260 bytes |
 | `$7600-$768F` | ML jump table and the routines after it | |
 | `$7690-$77BF` | | 304 bytes |
 | `$77C0-$77FF` | ML call staging area | |
-| `$7800-$7FFF` | send ring (2 KB) | |
+| `$7800-$7FFF` | | 2048 bytes |
 
-So about 1.6 KB for new code (as of December 2026), against 360 bytes in
-the stock build.  Bank 1 has room after mega-ip: `$19600-$19FFF`, and
-`$1B000-$1F7FF` past `mega65_fb`'s cells.  But only what mega-ip reaches
-by DMA can use it: the receive ring and the saved segment, which `-D` can
-make bigger or move.
+So about 3.6 KB for new code (as of December 2026), against 360 bytes in
+the stock build.  New code past `$7800` needs its own `* = $7800` block,
+since the ML table and the staging area sit in between.  Bank 1 has room
+after mega-ip at `$1B000-$1F7FF`, past `mega65_fb`'s cells, but only for
+what mega-ip reaches by pointer or DMA, like the rings.
 
-If a feature needs more room for code, in order of effort:
+If a feature needs more room for code still, in order of effort:
 
-1. **Move the send ring out of the window** like the receive ring: 2 KB.
-   mega-ip's send ring code would go from CPU addresses to DMA.
-2. **Move the two packet buffers out**: about 3 KB.  Harder: the code
+1. **Move the two packet buffers out**: about 3 KB.  Harder: the code
    reads and writes them with the CPU.
-3. **Map `$8000-$9FFF` as well** during calls, a 32 KB window.  The
+2. **Map `$8000-$9FFF` as well** during calls, a 32 KB window.  The
    program's code there is out of sight during a call, like `$2000-$7FFF`
    now.  But the DMA rule puts that block at `$18000`: the receive ring and
    the saved segment would move up, and `mega65_fb`'s cells would be in the
@@ -151,7 +170,7 @@ If a feature needs more room for code, in order of effort:
 ### p8p8's library modules
 
 What the modules of p8p8's MEGA65 library use, against mega-ip's
-`$12000-$195FF`:
+`$12000-$19FFF`:
 
 | Module | Memory it uses | With networking |
 |---|---|---|
@@ -159,11 +178,11 @@ What the modules of p8p8's MEGA65 library use, against mega-ip's
 | `xmem` | attic RAM from `$8020000` | fine |
 | `mega65_fb` | its two pages at `$40000` and `$50000`, their cells at `$1A000` and `$1A800` | fine, with the cells moved (lib branch `fb-cells-1a000`; before it they were at `$12000` and `$12800`: **conflict**) |
 | `mega65_tiles` | the tiles' pixels from `$40000` on, the cells at `$5E000` | fine |
-| `mega65_sprites` | the pointer list in the program (bank 0); the pictures where the program puts them | fine with the pictures outside `$12000-$195FF` |
+| `mega65_sprites` | the pointer list in the program (bank 0); the pictures where the program puts them | fine with the pictures outside `$12000-$19FFF` |
 | `mega65_audio` samples, `mega65_files.load`, `mega65_dma`, `farmem` | the addresses the program gives | the same rule |
 | `cx16.rambank(n)` | maps bank 1, 4 or 5 in at `$A000` | **conflict**, see below |
 
-Free in bank 1 with networking: `$19600-$1F7FF` (less `$1A000-$1AFFF`
+Free in bank 1 with networking: `$1A000-$1F7FF` (less `$1A000-$1AFFF`
 with `mega65_fb`).
 
 **`cx16.rambank()`.**  p8p8's `syslib` for the MEGA65 has the X16's RAM

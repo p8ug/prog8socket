@@ -376,7 +376,7 @@ Tested on a MEGA65 and in Xemu (Linux, a TAP device).
   builds it from the mega-ip sources in `MEGAIP_DIR` (default
   `../mega-ip`, its local `prog8` branch, which takes the banks and
   `ML_ONLY` from the command line).  Its code and buffers take
-  `$12000-$195FF`: keep other data out of them.  Banks 4 and 5 are the
+  `$12000-$19FFF`: keep other data out of them.  Banks 4 and 5 are the
   program's (why, and what it means for p8p8's modules:
   [mega65.md](mega65.md#why-bank-1); what the ML-only build leaves out:
   [mega65.md](mega65.md#the-ml-only-build)).

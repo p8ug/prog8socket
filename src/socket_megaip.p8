@@ -9,7 +9,7 @@
 ;     and is refused), is loaded from the SD card's current directory to
 ;     $12000 by init(), unless it is not there and mega-ip is in memory
 ;     already (etherload -b 12000 ETHML.BIN).
-;     Its code and buffers take $12000-$195ff, in BASIC's variable space
+;     Its code and buffers take $12000-$19fff, in BASIC's variable space
 ;     (a compiled program has none): keep other data out of it.  Banks 4
 ;     and 5 stay the program's (mega65_fb, mega65_tiles)
 ;   - it runs with CPU $2000-$7fff mapped to $12000, where the program
