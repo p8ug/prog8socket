@@ -15,7 +15,7 @@
 ;   - one TCP connection, so MAX_CONNECTIONS is 1.  No UDP; listen() is
 ;     not done yet
 ;   - DHCP in init(), or a static address (socket_features.MEGAIP_*);
-;     a host must be a dotted address (no DNS yet)
+;     host names by DNS (MEGAIP_DNS, MEGAIP_DNS_SERVER)
 ;   - mega-ip counts its ARP timeout in polls, not in time: connect()
 ;     polls once a frame while it waits for ARP
 ;   - nothing runs in the background: recv(), send() and the waits call
@@ -48,6 +48,9 @@ socket {
     const uword MIP_SET_LOCAL_IP = $2006
     const uword MIP_SET_LOCAL_PORT = $2009
     const uword MIP_SET_NETMASK = $2012
+    const uword MIP_DNS_RESULT = $2033
+    const uword MIP_DNS_STATE = $2036
+    const uword MIP_SET_DNS = $204b
     const uword MIP_SET_REMOTE_IP = $200c
     const uword MIP_SET_REMOTE_PORT = $200f
     const uword MIP_SET_XLATE = $2015
@@ -63,6 +66,7 @@ socket {
     const uword MIP_ABI_INFO = $2060
     const uword MIP_TX_IDLE = $2066
     const uword MIP_SEND_BYTE = $7600
+    const uword MIP_DNS_START = $760f
     const uword MIP_RECV_BLOCK = $7621
 
     ; connect poll bits
@@ -84,11 +88,21 @@ socket {
     const uword WAIT_DHCP = 15 * 60
     const uword WAIT_CONNECT = 10 * 60
     const uword WAIT_CLOSE = 2 * 60
+    const uword WAIT_DNS = 10 * 60
+
+    ; DNS states
+    const ubyte DNS_DONE = $02
+    const ubyte DNS_FAIL = $03
+    ; the longest name mega-ip takes
+    const ubyte DNS_NAME_MAX = 127
 
     ; a static address (0: DHCP), from socket_features
     long mip_address = socket_features.MEGAIP_ADDRESS
     long mip_gateway = socket_features.MEGAIP_GATEWAY
     long mip_netmask = socket_features.MEGAIP_NETMASK
+    long mip_dns = socket_features.MEGAIP_DNS_SERVER
+    ; the name being looked up, in ascii
+    ubyte[DNS_NAME_MAX + 1] mip_name
 
     ; the local port of the last connect (mega-ip's own count goes on
     ; past 65535 to 0)
@@ -155,6 +169,8 @@ socket {
             set_ip(MIP_SET_LOCAL_IP, mip_address)
             set_ip(MIP_SET_GATEWAY, mip_gateway)
             set_ip(MIP_SET_NETMASK, mip_netmask)
+            if mip_dns != 0
+                set_ip(MIP_SET_DNS, mip_dns)
         } else {
             ; an address by DHCP
             void mipcall(MIP_DHCP_START, 0, 0, 0, 0)
@@ -273,8 +289,13 @@ socket {
         }
         ubyte[4] ip
         if not parse_ip(host, &ip) {
-            errno = EHOSTUNREACH
-            return false
+            if socket_features.MEGAIP_DNS {
+                if not resolve(host, &ip)
+                    return false
+            } else {
+                errno = EHOSTUNREACH
+                return false
+            }
         }
         void mipcall(MIP_SET_REMOTE_IP, ip[0], ip[1], ip[2], ip[3])
         void mipcall(MIP_SET_REMOTE_PORT, msb(port), lsb(port), 0, 0)
@@ -311,6 +332,49 @@ socket {
         void mipcall(MIP_FORCE_CLOSE, 0, 0, 0, 0)
         errno = ECONNREFUSED
         return false
+    }
+
+    ; A host name (petscii) to its address by DNS (MEGAIP_DNS), into ip4.
+    ; Waits up to WAIT_DNS; EHOSTUNREACH when the name is not found.
+    sub resolve(uword host, uword ip4) -> bool {
+        uword n = strings.length(host)
+        ; a static address with no DNS server and no gateway: mega-ip's own
+        ; server (8.8.8.8) is out of reach
+        if n == 0 or n > DNS_NAME_MAX or
+                (mip_address != 0 and mip_dns == 0 and mip_gateway == 0) {
+            errno = EHOSTUNREACH
+            return false
+        }
+        to_ascii(host, mip_name)
+        ; mega-ip copies the name from bank 0 by DMA
+        if mipcall(MIP_DNS_START, lsb(&mip_name), msb(&mip_name), 0, lsb(n)) == 0 {
+            errno = EHOSTUNREACH
+            return false
+        }
+        uword t0 = jiffies()
+        repeat {
+            ; one poll a frame: the query waits for ARP first, which mega-ip
+            ; counts in polls (see connect())
+            mega65.wait_frame()
+            void mipcall(MIP_STATUS_POLL, 0, 0, 0, 0)
+            when mipcall(MIP_DNS_STATE, 0, 0, 0, 0) {
+                DNS_DONE -> {
+                    ip4[0] = mipcall(MIP_DNS_RESULT, 0, 0, 0, 0)
+                    ip4[1] = mip_ret_x
+                    ip4[2] = mip_ret_y
+                    ip4[3] = mip_ret_z
+                    return true
+                }
+                DNS_FAIL -> {
+                    errno = EHOSTUNREACH
+                    return false
+                }
+            }
+            if jiffies() - t0 >= WAIT_DNS {
+                errno = ETIMEDOUT
+                return false
+            }
+        }
     }
 
     ; run the stack once: what arrived, timers, what is queued

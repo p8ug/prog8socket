@@ -63,4 +63,15 @@ socket_features {
     const long MEGAIP_ADDRESS = 0
     const long MEGAIP_GATEWAY = 0
     const long MEGAIP_NETMASK = $ffffff00
+
+    ; mega-ip (MEGA65): host names in connect(), looked up by DNS (mega-ip's
+    ; resolver).  Off: a host must be a dotted address (EHOSTUNREACH for a
+    ; name), and the code is left out.
+    const bool MEGAIP_DNS = true
+
+    ; mega-ip: the DNS server, as a long like MEGAIP_ADDRESS, for a static
+    ; address.  0: mega-ip's own, 8.8.8.8 (outside the network: needs
+    ; MEGAIP_GATEWAY).  With DHCP the server DHCP names is used.
+    ; socket.mip_dns set before init() overrides it.
+    const long MEGAIP_DNS_SERVER = 0
 }

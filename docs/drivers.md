@@ -393,8 +393,16 @@ Tested on a MEGA65 and in Xemu (Linux, a TAP device).
   a static one: `socket_features.MEGAIP_ADDRESS`, `MEGAIP_GATEWAY` and
   `MEGAIP_NETMASK`, or `socket.mip_address` (and `_gateway`, `_netmask`)
   set before `init()`.  The `Makefile` takes `M65_ADDRESS=a.b.c.d` (and
-  `M65_GATEWAY`) for its MEGA65 builds.  A host must be a dotted address
-  (no DNS yet: `EHOSTUNREACH`).
+  `M65_GATEWAY`, `M65_DNS`) for its MEGA65 builds.
+- **Host names** are looked up by DNS with mega-ip's resolver
+  (`socket_features.MEGAIP_DNS`, on by default; off leaves the code out
+  and a name gets `EHOSTUNREACH`).  The server: the one DHCP names, or
+  with a static address `MEGAIP_DNS_SERVER` (`socket.mip_dns`); with
+  none, mega-ip's own, 8.8.8.8, through the gateway (no server and no
+  gateway: `EHOSTUNREACH` at once).  A name not found is `EHOSTUNREACH`,
+  no answer in 10 seconds `ETIMEDOUT`.  Names up to 127 characters.  On
+  the machine, through the LAN's server: a LAN name in 1 frame, a name
+  on the Internet in about 20, a name not found in about 20.
 - **The MAC address** comes from the SD card's config sector (the
   hypervisor sets it).  Xemu's config sector may hold none: the
   registers read 0, and mega-ip would send with 0 as its source (a
@@ -424,8 +432,9 @@ SD card image shows the MEGA65's onboarding screen and waits for a key:
 start it once with a window, or copy sector 1 (the config sector) of an
 image that has been through it.
 
-nettest on a MEGA65 (static address, 100 Mbit LAN): 23 pass, 13 skip
-(UDP, several connections, half-close, listen), the whole run in about
+nettest on a MEGA65 (static address, 100 Mbit LAN): 24 pass with
+`SERVER_NAME` (DNS), 13 skip (UDP, several connections, half-close,
+listen), the whole run in about
 14 seconds; 32 KB down in 15 frames, up in 17 (about 100 KB/s or more
 each way).  A 5 minute soak on the machine: 12735 cycles, none failed
 (23 ms each).  In Xemu (TAP device in a bridge): the same 23 pass, about

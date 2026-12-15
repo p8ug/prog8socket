@@ -20,7 +20,9 @@
 files (`clock_platform.p8` for ntp, `nk_platform.p8`).  The programs that
 talk to the test server get its address from `nettest_config.p8`: `make`
 writes `build/gen/nettest_config.p8` with this machine's address
-(`SERVER=a.b.c.d` and `PORT=n` change it).
+(`SERVER=a.b.c.d` and `PORT=n` change it).  `SERVER_NAME=host.domain`,
+the server's DNS name, is for nettest's "by name" test, which connects by
+name; without it that test skips.
 
 ## Building
 
@@ -84,7 +86,8 @@ next to the `*.M65` files (with a card reader, or `mega65_ftp -e -c 'lcd
 build' -c 'put ETH.BIN' -c exit`).  Then, with the MEGA65 listening:
 
 ```
-make run-m65-nettest M65_ADDRESS=192.168.1.65              # no DHCP on the LAN
+make run-m65-nettest M65_ADDRESS=192.168.1.65 M65_GATEWAY=192.168.1.1 \
+    M65_DNS=192.168.1.1                                      # no DHCP on the LAN
 ETHERLOAD=/path/to/etherload make run-m65-soak SOAK_MINUTES=5
 ```
 
@@ -109,8 +112,8 @@ make run-xemu-nettest SERVER=192.168.1.2 XEMU_HOST=192.168.1.2 \
 make run-xemu-soak SOAK_MINUTES=5 ...
 ```
 
-`M65_ADDRESS` (and `M65_GATEWAY`) is for a network without DHCP; leave it
-out for DHCP.  `XEMU_TAP` names the TAP device (`tap0`).  `build/xemu.log`
+`M65_ADDRESS` (and `M65_GATEWAY`, `M65_DNS` for the DNS server) is for a
+network without DHCP; leave it out for DHCP.  `XEMU_TAP` names the TAP device (`tap0`).  `build/xemu.log`
 gets Xemu's output.
 
 ## Running on a C64 Ultimate

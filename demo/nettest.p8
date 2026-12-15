@@ -121,6 +121,8 @@ main {
         run(t_refused())
         begin("bad host")
         run(t_badhost())
+        begin("by name")
+        run(t_byname())
         begin("bad fd")
         run(t_badfd())
         begin("multi 4")
@@ -793,6 +795,38 @@ main {
             return SKIP
         }
         return FAIL
+    }
+
+    ; the server by its DNS name (SERVER_NAME in the Makefile), a ping
+    sub t_byname() -> ubyte {
+        if cfg.server_name[0] == 0 {
+            det("no server name given")
+            return SKIP
+        }
+        ubyte fd = socket.create(socket.SOCK_STREAM)
+        uword t0 = socket.jiffies()
+        if not socket.connect(fd, cfg.server_name, cfg.port) {
+            uword jif = socket.jiffies() - t0
+            det_errno()
+            det(" ")
+            detn(jif)
+            det(" jif")
+            void socket.close(fd)
+            if socket.errno == socket.EOPNOTSUPP {
+                det(": the driver does not look up names here")
+                return SKIP
+            }
+            return FAIL
+        }
+        detn(socket.jiffies() - t0)
+        det(" jif")
+        bool ok = send_line(fd, "ping") and socket.recv_line(fd, line, len(line) - 1) != socket.SOCKET_ERROR
+        void socket.close(fd)
+        if not ok or strings.compare(line, iso:"PONG") != 0 {
+            det(", no pong")
+            return FAIL
+        }
+        return PASS
     }
 
     sub t_badfd() -> ubyte {
