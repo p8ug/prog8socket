@@ -31,7 +31,7 @@ the Calypso when there is one and the serial card otherwise.
 | X16 | Calypso board | `socket_calypso` |
 | X16 | Serial / WiFi card with ZiModem | `socket_zimodem` |
 | C64 | WiC64 (user port), also emulated by VICE | `socket_wic64` |
-| MEGA65 | Its Ethernet, with mega-ip (`eth.bin`), also emulated by Xemu | `socket_megaip` |
+| MEGA65 | Its Ethernet, with mega-ip (`ETH.BIN`), also emulated by Xemu | `socket_megaip` |
 
 `socket_platform` imports each target's default: `socket_uci` on the C64
 and C128, `socket_calypso` on the X16, `socket_megaip` on the MEGA65.  So a program that does `%import
@@ -362,12 +362,15 @@ each).  They run with `make run-vice-nettest` and `make run-vice-soak`
 The MEGA65 has an Ethernet controller (the 45E100), not a network
 processor: the TCP/IP stack runs on the machine.  This driver uses
 [mega-ip](https://github.com/mega65-c65/mega-ip), Scott Hutter's stack
-for BASIC 65 (64tass, public domain), as a binary: `eth.bin`.
-Tested in Xemu (Linux, a TAP device) so far.
+for BASIC 65 (64tass, public domain), as a binary: `ETH.BIN`.
+Tested on a MEGA65 and in Xemu (Linux, a TAP device).
 
-- **`eth.bin`** must be on the SD card, in the program's directory:
+- **`ETH.BIN`** must be on the SD card, in the program's directory:
   `init()` loads it to `$42000` (bank 4) with the hypervisor, and fails
-  with `ENODEV` without it.  `make build/eth.bin` builds it from the
+  with `ENODEV` without it.  Its name on the card must be in capitals,
+  `ETH.BIN`: the hypervisor finds only files whose long name is all
+  uppercase (a file copied as `eth.bin` is not found; Xemu's virtual
+  SD card does not mind).  `make build/ETH.BIN` builds it from the
   mega-ip sources in `MEGAIP_DIR` (default `../mega-ip`).  Its code and
   buffers take `$42000-$47FFF` and `$50000-$515FF`: keep other data out
   of them.  `driver_info()` is its ABI version, "mega-ip abi 1.0".
@@ -402,10 +405,18 @@ Tested in Xemu (Linux, a TAP device) so far.
   a second in PAL: `timeout` and the waits are 20% longer than on the
   others.  mega-ip's own timers count frames too.
 - `ETH_INIT` waits about 4 seconds for the PHY with interrupts off.
+- **ARP:** mega-ip counts its ARP timeout in polls (15 polls, 8 tries),
+  not in time.  Polled as fast as the machine goes, it gave up on the
+  first connect long before the reply could come (`ECONNREFUSED`; on the
+  machine, not in Xemu).  `connect()` polls once a frame while mega-ip
+  waits for ARP: about 2.4 seconds.
 - **Local ports:** mega-ip counts them up from 49153 on every load, so a
   program run again used the ports of its last run, which the server
   may still keep (TIME_WAIT): connects failed with `ECONNREFUSED` after
-  6 seconds.  `init()` starts them at a random port in 49152-65535.
+  6 seconds.  And past 65535 its count goes on at 0.  The driver keeps
+  the count itself: a random start in 49152-65535, the next port for
+  each connect, back to 49152 after 65535 (a soak makes over 12000
+  connections in 5 minutes).
 
 **Xemu**: its Ethernet needs Linux (`-ethertap`, a TAP device made
 beforehand); the macOS builds have none.  On the first start Xemu's new
@@ -413,12 +424,15 @@ SD card image shows the MEGA65's onboarding screen and waits for a key:
 start it once with a window, or copy sector 1 (the config sector) of an
 image that has been through it.
 
-nettest in Xemu (TAP device in a bridge, static address): 23 pass, 13
-skip (UDP, several connections, half-close, listen).  About 58 KB/s down,
-15 KB/s up.  A 5 minute soak right after it: 3123 cycles, none
-failed (about 100 ms each).  They run with `make run-xemu-nettest` and
-`make run-xemu-soak`
-([demos](demos.md#running-in-xemu)).
+nettest on a MEGA65 (static address, 100 Mbit LAN): 23 pass, 13 skip
+(UDP, several connections, half-close, listen), the whole run in about
+14 seconds; 32 KB down in 15 frames, up in 17 (about 100 KB/s or more
+each way).  A 5 minute soak on the machine: 12735 cycles, none failed
+(23 ms each).  In Xemu (TAP device in a bridge): the same 23 pass, about
+58 KB/s down, 15 KB/s up.  A 5 minute soak in Xemu right after it: 3123 cycles, none
+failed (about 100 ms each).  They run with `make run-m65-nettest` on the
+machine ([demos](demos.md#running-on-a-mega65)), `make run-xemu-nettest`
+and `make run-xemu-soak` in Xemu ([demos](demos.md#running-in-xemu)).
 
 ## Feature switches
 

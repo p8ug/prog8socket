@@ -4,8 +4,9 @@
 ; for BASIC 65 (public domain), loaded as a binary from the SD card.
 ;
 ; mega-ip specifics:
-;   - eth.bin, mega-ip's build, is loaded from the SD card's current
-;     directory to $42000 (bank 4) by init().  Its code and buffers take
+;   - ETH.BIN, mega-ip's build, is loaded from the SD card's current
+;     directory to $42000 (bank 4) by init(), unless it is not there and
+;     mega-ip is in memory already (etherload -b 42000 ETH.BIN).  Its code and buffers take
 ;     $42000-$47fff and $50000-$515ff: keep other data out of them
 ;   - it runs with CPU $2000-$7fff mapped to bank 4, where the program
 ;     itself is: a stub in $1e00-$1eff (free memory of the KERNAL's) maps
@@ -15,6 +16,8 @@
 ;     not done yet
 ;   - DHCP in init(), or a static address (socket_features.MEGAIP_*);
 ;     a host must be a dotted address (no DNS yet)
+;   - mega-ip counts its ARP timeout in polls, not in time: connect()
+;     polls once a frame while it waits for ARP
 ;   - nothing runs in the background: recv(), send() and the waits call
 ;     the stack's poll, which handles what arrived and sends what is
 ;     queued.  Its timers count raster lines
@@ -65,6 +68,7 @@ socket {
     ; connect poll bits
     const ubyte CONN_CONNECTED = %00000001
     const ubyte CONN_FAILED = %00000010
+    const ubyte CONN_ARP_WAIT = %00001000
     ; status poll events
     const ubyte EV_RST = %00000001
     const ubyte EV_PEER_FIN = %00000010
@@ -85,6 +89,10 @@ socket {
     long mip_address = socket_features.MEGAIP_ADDRESS
     long mip_gateway = socket_features.MEGAIP_GATEWAY
     long mip_netmask = socket_features.MEGAIP_NETMASK
+
+    ; the local port of the last connect (mega-ip's own count goes on
+    ; past 65535 to 0)
+    uword mip_port
 
     ubyte mip_fd = $ff                          ; the socket that has the connection
     bool mip_closed                             ; the peer closed (FIN, or the stack says closed)
@@ -109,7 +117,8 @@ socket {
     sub init() -> bool {
         mip_fd = $ff
         copy_stub()
-        if not mega65_files.load(mip_file, MIP_LOAD) {
+        ; from the SD card, or already in memory (etherload -b 42000 ETH.BIN)
+        if not mega65_files.load(mip_file, MIP_LOAD) and not mip_loaded() {
             errno = ENODEV
             return false
         }
@@ -126,16 +135,16 @@ socket {
             @($d6ea) = iso:'M'
             @($d6eb) = iso:'6'
             @($d6ec) = iso:'5'
-            @($d6ed) = @($d7ef)
-            @($d6ee) = @($d7ef)
+            @($d6ed) = random()
+            @($d6ee) = random()
         }
         void mipcall(MIP_INIT, 0, 0, 0, 0)
         void mipcall(MIP_SET_XLATE, 0, 0, 0, 0)    ; bytes as they are
         ; mega-ip's local ports count up from 49153 on every load: a program
         ; run again would use the ones of its last run, which the server may
         ; still keep (TIME_WAIT), and a connect would fail.  A random start
-        ; in 49152-65535 (each connect takes the next one).
-        void mipcall(MIP_SET_LOCAL_PORT, $c0 | (@($d7ef) & $3f), @($d7ef), 0, 0)
+        ; in 49152-65535; connect() takes the next one each time.
+        mip_port = mkword($c0 | (random() & $3f), random())
         info_buffer[0] = 0
         void strings.copy(iso:"mega-ip abi ", info_buffer)
         ubyte major = mipcall(MIP_ABI_INFO, 0, 0, 0, 0)
@@ -167,6 +176,21 @@ socket {
     ; one of the address setters, with an address as a long (first byte the msb)
     sub set_ip(uword entry, long ip) {
         void mipcall(entry, msb(msw(ip)), lsb(msw(ip)), msb(lsw(ip)), lsb(lsw(ip)))
+    }
+
+    ; a byte of the hardware random number generator ($d7ef), once it has
+    ; one ready ($d7fe bit 7 clear; it may not be at once on the machine)
+    sub random() -> ubyte {
+        ubyte tries = 255
+        while @($d7fe) & $80 != 0 and tries != 0
+            tries--
+        return @($d7ef) ^ @($d7fa)
+    }
+
+    ; mega-ip's jump tables are there: jmp at the first and last BASIC
+    ; entries and at the first ML one
+    sub mip_loaded() -> bool {
+        return @(MIP_LOAD) == $4c and @(MIP_LOAD + MIP_TX_IDLE - MIP_INIT) == $4c and @(MIP_LOAD + MIP_SEND_BYTE - MIP_INIT) == $4c
     }
 
     sub driver_info() -> uword {
@@ -256,6 +280,11 @@ socket {
         void mipcall(MIP_SET_REMOTE_PORT, msb(port), lsb(port), 0, 0)
         mip_closed = false
         mip_reset = false
+        ; the next local port, 49152-65535; mega-ip's connect start adds 1
+        mip_port++
+        if mip_port < $c000
+            mip_port = $c000
+        void mipcall(MIP_SET_LOCAL_PORT, msb(mip_port - 1), lsb(mip_port - 1), 0, 0)
         ubyte st = mipcall(MIP_CONNECT_START, 0, 0, 0, 0)
         uword t0 = jiffies()
         while st & (CONN_CONNECTED | CONN_FAILED) == 0 {
@@ -265,6 +294,11 @@ socket {
                 errno = ETIMEDOUT
                 return false
             }
+            ; mega-ip counts its ARP timeout in polls (15 polls, 8 tries),
+            ; not in time: one poll a frame while it waits for the reply,
+            ; or it gives up long before the reply can come
+            if st & CONN_ARP_WAIT != 0
+                mega65.wait_frame()
             st = mipcall(MIP_CONNECT_POLL, 0, 0, 0, 0)
         }
         if st & CONN_CONNECTED != 0 {

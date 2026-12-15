@@ -47,11 +47,11 @@ PCCARGSCX16=-srcdirs build/gen:demo:demo/cx16:src:src/cx16 -asmlist -target cx16
 PCCARGSCX16ZI=-srcdirs build/gen:demo:demo/cx16zi:demo/cx16:src:src/cx16 -asmlist -target cx16
 # the C64 with the WiC64 (user port) in place of the Ultimate's UCI
 PCCARGSC64WIC=-srcdirs build/gen:demo:demo/c64wic:demo/c64:src:src/c64 -asmlist -target c64
-# the MEGA65: its Ethernet with mega-ip (eth.bin).  build/genm65 holds a
+# the MEGA65: its Ethernet with mega-ip (ETH.BIN).  build/genm65 holds a
 # socket_features.p8 with the static address of M65_ADDRESS
 PCCARGSM65=-srcdirs build/genm65:build/gen:demo:demo/mega65:src:src/mega65 -asmlist -target mega65
 
-# mega-ip's sources (github.com/mega65-c65/mega-ip), for eth.bin
+# mega-ip's sources (github.com/mega65-c65/mega-ip), for ETH.BIN
 MEGAIP_DIR ?= ../mega-ip
 # the MEGA65's address (and gateway) when the network has no DHCP; empty: DHCP
 M65_ADDRESS ?=
@@ -76,7 +76,7 @@ SRCSC64	= $(COMMONSRCS) $(wildcard src/c64/*.p8 demo/c64/*.p8) $(CONFIG)
 SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
 SRCSM65 = $(COMMONSRCS) $(wildcard src/mega65/*.p8 demo/mega65/*.p8) $(CONFIG) $(M65FEATURES)
 
-.PHONY: all build check nettest run-nettest run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -112,7 +112,7 @@ $(M65FEATURES): src/socket_features.p8 FORCE | build
 	@if cmp -s $@.tmp $@; then rm $@.tmp; else mv $@.tmp $@; echo "mega65 address: $(if $(M65_ADDRESS),$(M65_ADDRESS),dhcp)"; fi
 
 # mega-ip, the MEGA65's TCP/IP stack, loaded by the driver from the SD card
-build/eth.bin: $(wildcard $(MEGAIP_DIR)/src/*.asm) | build
+build/ETH.BIN: $(wildcard $(MEGAIP_DIR)/src/*.asm) | build
 	@test -f $(MEGAIP_DIR)/src/eth.asm || { echo "no mega-ip in $(MEGAIP_DIR): set MEGAIP_DIR"; exit 1; }
 	64tass $(MEGAIP_DIR)/src/eth.asm --nostart -q -o $@
 
@@ -177,12 +177,21 @@ run-vice-soak: build/soakc64wic.prg
 # the socket tests in Xemu on the MEGA65's Ethernet (tools/xemu_nettest.sh:
 # Linux, a TAP device; XEMU_HOST=host runs it there over ssh, with
 # SERVER=that host's address)
-run-xemu-nettest: build/nettestm65.prg build/eth.bin
+run-xemu-nettest: build/nettestm65.prg build/ETH.BIN
 	PORT=$(PORT) tools/xemu_nettest.sh build/nettestm65.prg
 
-run-xemu-soak: build/soakm65.prg build/eth.bin
+run-xemu-soak: build/soakm65.prg build/ETH.BIN
 	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
 		tools/xemu_nettest.sh build/soakm65.prg --soak-minutes $(SOAK_MINUTES)
+
+# the socket tests on a MEGA65 over Ethernet (tools/m65_nettest.sh, with
+# etherload; ETH.BIN on its SD card; SHIFT + POUND before each run)
+run-m65-nettest: build/nettestm65.prg
+	PORT=$(PORT) tools/m65_nettest.sh build/nettestm65.prg
+
+run-m65-soak: build/soakm65.prg
+	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
+		tools/m65_nettest.sh build/soakm65.prg --soak-minutes $(SOAK_MINUTES)
 
 # p8p8 overlays (REU) on the C64 Ultimate: behavior and speed (see demo/ovltest.p8)
 run-ovltest: build/ovltestc64.prg

@@ -27,7 +27,7 @@ writes `build/gen/nettest_config.p8` with this machine's address
 | Command | What it does |
 |---------|--------------|
 | `make` | Build every program for the C64, the X16 and the MEGA65, and a disk image |
-| `make build/eth.bin` | Build mega-ip's `eth.bin` for the MEGA65 from `MEGAIP_DIR` (default `../mega-ip`) |
+| `make build/ETH.BIN` | Build mega-ip's `ETH.BIN` for the MEGA65 from `MEGAIP_DIR` (default `../mega-ip`) |
 | `make check` | Check every program with both compilers (`p8c` and `prog8c`) |
 | `make clean` | Empty `build/` |
 
@@ -41,6 +41,7 @@ writes `build/gen/nettest_config.p8` with this machine's address
 | `c64u_nettest.sh` | Starts `nettestd.py`, uploads and runs a program on a C64 Ultimate, prints the results |
 | `vice_nettest.sh` | Starts `nettestd.py` and VICE with an emulated WiC64, runs a program, prints the results |
 | `xemu_nettest.sh` | Starts `nettestd.py` and Xemu with the MEGA65's Ethernet on a TAP device (Linux), runs a program, prints the results; also on another host over ssh |
+| `m65_nettest.sh` | Starts `nettestd.py`, sends a program to a MEGA65 with `etherload` and runs it, prints the results |
 | `m65_features.sh` | Writes `socket_features.p8` with the MEGA65's static address (for the `Makefile`) |
 | `c64u_stream.sh` | The same for `streamd.py` and `stream.p8` |
 | `c64screen.py` | Print a C64 Ultimate's text screen (REST API) |
@@ -68,12 +69,35 @@ network.
 With one connection, nettest and soak send each line for the server on
 a connection of its own, between the tests (cycles).
 
+## Running on a MEGA65
+
+The MEGA65 takes programs over Ethernet with `etherload` (mega65-tools,
+also in M65Connect), once it listens: press SHIFT + £ and the power
+light blinks yellow and green (if it does not: DIP switch 2 on the
+mainboard, on from the factory since 2024).  `mega65_ftp -e` copies
+files to the SD card the same way; it needs `ETHLOAD.M65` in the card's
+root, one of the MEGA65's system files.  Allow both tools through the
+Mac's firewall (they get the MEGA65's answers on UDP port 4510).
+
+`ETH.BIN` (`make build/ETH.BIN`) must be on the SD card in capitals,
+next to the `*.M65` files (with a card reader, or `mega65_ftp -e -c 'lcd
+build' -c 'put ETH.BIN' -c exit`).  Then, with the MEGA65 listening:
+
+```
+make run-m65-nettest M65_ADDRESS=192.168.1.65              # no DHCP on the LAN
+ETHERLOAD=/path/to/etherload make run-m65-soak SOAK_MINUTES=5
+```
+
+`M65_IP` gives `etherload` the MEGA65's IPv6 address (`etherload -D`
+shows it) in place of looking for it.  Each run ends at `READY.` and the
+MEGA65 no longer listens: SHIFT + £ again before the next one.
+
 ## Running in Xemu
 
 `build/nettestm65.prg` is nettest for the MEGA65.  Xemu's `xmega65`
 emulates its Ethernet on a TAP device, on Linux only
 ([drivers](drivers.md#mega-ip-mega65-ethernet)).  The script puts the
-program and `eth.bin` in a directory Xemu gives the MEGA65 as its SD card
+program and `ETH.BIN` in a directory Xemu gives the MEGA65 as its SD card
 (`-hdosvirt -hdosdir`) and runs Xemu without a window.  With
 `XEMU_HOST` it copies them to that host and runs it all there over ssh;
 the program then needs that host's address as `SERVER`:
