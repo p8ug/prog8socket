@@ -83,6 +83,38 @@ Tested: nettest and a 5 minute soak on a MEGA65 and in Xemu, and a
 program that drew on both `mega65_fb` pages, ran traffic and loaded a
 file into bank 4 during a connection: pages, cells and data all intact.
 
+### Room to grow
+
+What limits mega-ip is the window, not bank 1.  Everything it reaches with
+the CPU must fit in CPU `$2000-$7FFF` (24 KB, `$12000-$17FFF`), and that
+is nearly full (the stock `ETH.BIN` has the same limit):
+
+| CPU | What | Free |
+|---|---|---|
+| `$2000-$7534` | public jump table, state, two 1600-byte packet buffers, code | |
+| `$7535-$75FF` | | 203 bytes |
+| `$7600-$7722` | ML jump table and the routines after it | |
+| `$7723-$77BF` | | 157 bytes |
+| `$77C0-$77FF` | ML call staging area | |
+| `$7800-$7FFF` | send ring (2 KB) | |
+
+So about 360 bytes for new code, in two pieces (as of December 2026).
+Bank 1 has room after mega-ip: `$19600-$19FFF`, and `$1B000-$1F7FF` past
+`mega65_fb`'s cells.  But only what mega-ip reaches by DMA can use it: the
+receive ring and the saved segment, which `-D` can make bigger or move.
+
+If a feature needs more room for code, in order of effort:
+
+1. **Move the send ring out of the window** like the receive ring: 2 KB.
+   mega-ip's send ring code would go from CPU addresses to DMA.
+2. **Move the two packet buffers out**: about 3 KB.  Harder: the code
+   reads and writes them with the CPU.
+3. **Map `$8000-$9FFF` as well** during calls, a 32 KB window.  The
+   program's code there is out of sight during a call, like `$2000-$7FFF`
+   now.  But the DMA rule puts that block at `$18000`: the receive ring and
+   the saved segment would move up, and `mega65_fb`'s cells would be in the
+   way again.  `$0000-$1FFF` cannot be mapped (the stub is at `$1E00`).
+
 ### What this means for p8p8
 
 - p8p8 keeps **overlays** in the attic RAM (`$8000000-$801FFFF`) on the
