@@ -12,8 +12,11 @@
 ;     itself is: a stub in $1e00-$1eff (free memory of the KERNAL's) maps
 ;     it in, calls it and maps the program back (the MAP that p8p8's start
 ;     set: nothing in the lower half, the KERNAL at $e000)
-;   - one TCP connection, so MAX_CONNECTIONS is 1.  No UDP; listen() is
-;     not done yet
+;   - one TCP connection, so MAX_CONNECTIONS is 1.  No UDP.  listen()
+;     (MEGAIP_LISTEN) arms mega-ip's listener whenever that connection is
+;     free; accept() gives the one it takes a socket of its own, and the
+;     listener is armed again once that connection, or one connect() made
+;     meanwhile, is closed
 ;   - DHCP in init(), or a static address (socket_features.MEGAIP_*);
 ;     host names by DNS (MEGAIP_DNS, MEGAIP_DNS_SERVER)
 ;   - mega-ip counts its ARP timeout in polls, not in time: connect()
@@ -50,6 +53,9 @@ socket {
     const uword MIP_SET_NETMASK = $2012
     const uword MIP_DNS_RESULT = $2033
     const uword MIP_DNS_STATE = $2036
+    const uword MIP_LISTEN_START = $2039
+    const uword MIP_LISTEN_STOP = $203c
+    const uword MIP_ACCEPT_POLL = $203f
     const uword MIP_SET_DNS = $204b
     const uword MIP_SET_REMOTE_IP = $200c
     const uword MIP_SET_REMOTE_PORT = $200f
@@ -109,6 +115,7 @@ socket {
     uword mip_port
 
     ubyte mip_fd = $ff                          ; the socket that has the connection
+    ubyte mip_lfd = $ff                         ; the listening socket
     bool mip_closed                             ; the peer closed (FIN, or the stack says closed)
     bool mip_reset                              ; RST, or sends that were never acknowledged
     ubyte mip_ret_x                             ; X, Y and Z of the last call
@@ -130,6 +137,7 @@ socket {
 
     sub init() -> bool {
         mip_fd = $ff
+        mip_lfd = $ff
         copy_stub()
         ; from the SD card, or already in memory (etherload -b 42000 ETH.BIN)
         if not mega65_files.load(mip_file, MIP_LOAD) and not mip_loaded() {
@@ -287,6 +295,15 @@ socket {
             errno = EMFILE
             return false
         }
+        if socket_features.MEGAIP_LISTEN and mip_lfd != $ff
+            void mipcall(MIP_LISTEN_STOP, 0, 0, 0, 0)
+        if connect_to(fd, host, port)
+            return true
+        arm_listen()
+        return false
+    }
+
+    sub connect_to(ubyte fd, uword host, uword port) -> bool {
         ubyte[4] ip
         if not parse_ip(host, &ip) {
             if socket_features.MEGAIP_DNS {
@@ -380,7 +397,11 @@ socket {
     ; run the stack once: what arrived, timers, what is queued
     sub poll() {
         mip_polls++
-        ubyte st = mipcall(MIP_STATUS_POLL, 0, 0, 0, 0)
+        note_status(mipcall(MIP_STATUS_POLL, 0, 0, 0, 0))
+    }
+
+    ; what mega-ip's status poll returned: the connection closed or reset
+    sub note_status(ubyte st) {
         if st == 0
             return
         mip_events++
@@ -481,24 +502,98 @@ socket {
             void mipcall(MIP_FORCE_CLOSE, 0, 0, 0, 0)
             mip_closed = false
             mip_reset = false
+            arm_listen()
+        }
+        if socket_features.MEGAIP_LISTEN and fd == mip_lfd {
+            mip_lfd = $ff
+            if mip_fd == $ff
+                void mipcall(MIP_LISTEN_STOP, 0, 0, 0, 0)
         }
         free_fd(fd)
         errno = EOK
         return true
     }
 
+    ; Listen on a TCP port (MEGAIP_LISTEN): one listening socket, and
+    ; while mega-ip's one connection is in use (by connect() or a socket
+    ; from accept()) nothing is taken in
     sub listen(ubyte fd, uword port) -> bool {
         if not valid_fd(fd)
             return false
-        errno = EOPNOTSUPP
-        return false
+        if not socket_features.MEGAIP_LISTEN {
+            errno = EOPNOTSUPP
+            return false
+        }
+        if sock_state[fd] != STATE_CREATED or sock_type[fd] != SOCK_STREAM or port == 0 {
+            errno = EINVAL
+            return false
+        }
+        if mip_lfd != $ff {
+            errno = EADDRINUSE
+            return false
+        }
+        mip_lfd = fd
+        sock_port[fd] = port
+        sock_state[fd] = STATE_LISTENING
+        arm_listen()
+        errno = EOK
+        return true
     }
 
+    ; the listener on, when there is a listening socket and the
+    ; connection is free
+    sub arm_listen() {
+        if not socket_features.MEGAIP_LISTEN or mip_lfd == $ff or mip_fd != $ff
+            return
+        mip_closed = false
+        mip_reset = false
+        void mipcall(MIP_LISTEN_START, msb(sock_port[mip_lfd]), lsb(sock_port[mip_lfd]), 0, 0)
+    }
+
+    ; Never waits: runs the stack once, then a new socket for a connection
+    ; mega-ip took in, or EWOULDBLOCK
     sub accept(ubyte fd) -> ubyte {
         if not valid_fd(fd)
             return INVALID_SOCKET
-        errno = EOPNOTSUPP
-        return INVALID_SOCKET
+        if not socket_features.MEGAIP_LISTEN {
+            errno = EOPNOTSUPP
+            return INVALID_SOCKET
+        }
+        if sock_state[fd] != STATE_LISTENING {
+            errno = EINVAL
+            return INVALID_SOCKET
+        }
+        errno = EWOULDBLOCK
+        if mip_fd != $ff
+            return INVALID_SOCKET
+        ubyte st = mipcall(MIP_STATUS_POLL, 0, 0, 0, 0)
+        ubyte acc = mipcall(MIP_ACCEPT_POLL, 0, 0, 0, 0)
+        if acc & 2 != 0 {
+            ; the listener could not start (a connection was in the way)
+            void mipcall(MIP_FORCE_CLOSE, 0, 0, 0, 0)
+            arm_listen()
+            return INVALID_SOCKET
+        }
+        if acc & 1 == 0
+            return INVALID_SOCKET
+        ubyte newfd = create(SOCK_STREAM)
+        if newfd == INVALID_SOCKET {
+            ; no socket for it: turn it away (a reset) and listen again
+            void mipcall(MIP_FORCE_CLOSE, 0, 0, 0, 0)
+            arm_listen()
+            return INVALID_SOCKET
+        }
+        ; what came with the handshake (data and a FIN, or a reset)
+        mip_closed = false
+        mip_reset = false
+        if st != 1
+            note_status(st)
+        mip_fd = newfd
+        sock_handle[newfd] = 0
+        sock_port[newfd] = sock_port[fd]
+        sock_state[newfd] = STATE_CONNECTED
+        errno = EOK
+        return newfd
     }
 
     ; ------------------------------------------------------------------

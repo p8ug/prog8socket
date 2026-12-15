@@ -387,8 +387,16 @@ Tested on a MEGA65 and in Xemu (Linux, a TAP device).
   and sends what is queued.  A program that does not call the library
   for a while leaves frames in the controller (it holds three).
 - **One connection,** so `MAX_CONNECTIONS` is 1 (`EMFILE` for a second
-  one).  TCP only: no UDP; `listen()` and half-close are not done yet
-  (mega-ip has a listen; it is the one connection).
+  one).  TCP only: no UDP; half-close is not done yet.
+- **`listen()`** (`socket_features.MEGAIP_LISTEN`, on by default; off:
+  `EOPNOTSUPP`) uses mega-ip's listener, on that one connection: one
+  listening socket (`EADDRINUSE` for a second), and a connection is taken
+  in only while no other is open.  `accept()` runs the stack once and
+  gives the connection a socket of its own; while that socket, or one
+  from `connect()`, is open, `accept()` says `EWOULDBLOCK` and a client's
+  connect is not answered (it retries).  Once it is closed the listener
+  is armed again.  nettest's listen test closes its command connection
+  before the server connects back, on one-connection drivers.
 - **The address:** DHCP in `init()` (15 seconds at most, `ENETDOWN`), or
   a static one: `socket_features.MEGAIP_ADDRESS`, `MEGAIP_GATEWAY` and
   `MEGAIP_NETMASK`, or `socket.mip_address` (and `_gateway`, `_netmask`)
@@ -432,9 +440,9 @@ SD card image shows the MEGA65's onboarding screen and waits for a key:
 start it once with a window, or copy sector 1 (the config sector) of an
 image that has been through it.
 
-nettest on a MEGA65 (static address, 100 Mbit LAN): 24 pass with
-`SERVER_NAME` (DNS), 13 skip (UDP, several connections, half-close,
-listen), the whole run in about
+nettest on a MEGA65 (static address, 100 Mbit LAN): 25 pass with
+`SERVER_NAME` (DNS), 12 skip (UDP, several connections, half-close),
+the whole run in about
 14 seconds; 32 KB down in 15 frames, up in 17 (about 100 KB/s or more
 each way).  A 5 minute soak on the machine: 12735 cycles, none failed
 (23 ms each).  In Xemu (TAP device in a bridge): the same 23 pass, about

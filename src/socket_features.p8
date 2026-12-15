@@ -74,4 +74,9 @@ socket_features {
     ; MEGAIP_GATEWAY).  With DHCP the server DHCP names is used.
     ; socket.mip_dns set before init() overrides it.
     const long MEGAIP_DNS_SERVER = 0
+
+    ; mega-ip (MEGA65): listen() and accept(), on mega-ip's one connection
+    ; (taken in only while no other connection is open).  Off: listen()
+    ; fails with EOPNOTSUPP, and most of the code is left out.
+    const bool MEGAIP_LISTEN = true
 }

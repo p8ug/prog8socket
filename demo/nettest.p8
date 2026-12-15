@@ -1729,6 +1729,10 @@ main {
         ubyte cfd = open_ok(cmd_num("connectback", port))
         if cfd == socket.INVALID_SOCKET
             return FAIL
+        ; with one connection (mega-ip) the server's connection back needs
+        ; it: the server connects back without the command connection
+        if socket.MAX_CONNECTIONS == 1
+            void socket.close(cfd)
         uword t0 = socket.jiffies()
         ubyte fd
         repeat {
