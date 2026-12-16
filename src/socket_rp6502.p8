@@ -15,9 +15,13 @@
 ;   - listen(): a modem with AT\Lport (the manual's AT\L=port gives
 ;     ERROR: the firmware reads the digits right after \L).  When a call
 ;     comes the firmware rings the first listening modem on hook (RING),
-;     and drops the call when there is none; accept() answers (ATA), the
-;     modem becomes the new socket's, and a new modem listens in its place
-;     (when one is free: until then calls are refused).  The telnet
+;     and drops the call when there is none.  The listening modem answers
+;     by itself (S0=1): until a call is answered the firmware's TCP stack
+;     throws away what the caller sends, so the sooner the better (with
+;     ATA from accept(), 3 calls in 10 that spoke first lost their first
+;     line).  accept() takes the answered call (CONNECT): the modem becomes
+;     the new socket's, and a new modem listens in its place (when one is
+;     free: until then calls are refused).  The telnet
 ;     console's port cannot be listened on (EADDRINUSE)
 ;   - the Wi-Fi itself is set up in the machine's monitor (SET SSID, SET
 ;     PASS); the emulator has no network: init() gives ENODEV there
@@ -68,6 +72,7 @@ socket {
     ubyte[MAX_CONNECTIONS] rp_at                ; the next one to give
     bool[MAX_CONNECTIONS] rp_closed             ; the peer closed (NO CARRIER read)
     ubyte[MAX_CONNECTIONS] rp_first             ; a listener: first letter of the result line so far
+    bool[MAX_CONNECTIONS] rp_ready              ; a listener: a call answered, not taken by accept() yet
 
     ; the modem's settings, as the first command of its file name
     str rp_modem = iso:"AT:E0V1X0\\N0S2=255S0=0"
@@ -363,20 +368,14 @@ socket {
             }
             sock_handle[fd] = slot
         }
-        if not ringing(slot) {
+        if not answered(slot) {
             errno = EWOULDBLOCK
             return INVALID_SOCKET
         }
         ubyte nfd = create(SOCK_STREAM)
         if nfd == INVALID_SOCKET
-            return INVALID_SOCKET               ; (it rings again)
-        ubyte f = rp_file[slot]
-        if write_once(f, iso:"ATA\r", 4) != 4 or result(f, 3 * 60) != iso:'C' {
-            ; the caller is gone already
-            free_fd(nfd)
-            errno = EWOULDBLOCK
-            return INVALID_SOCKET
-        }
+            return INVALID_SOCKET               ; (kept: the next accept() takes it)
+        rp_ready[slot] = false
         ; the modem is the new socket's now, and another one listens
         rp_have[slot] = 0
         rp_at[slot] = 0
@@ -424,7 +423,9 @@ socket {
             return $ff
         void strings.copy(iso:"AT\\L", rp_cmd)      ; (no "=": the firmware takes none)
         void strings.append(rp_cmd, conv.str_uw(port))
-        void strings.append(rp_cmd, iso:"\r")
+        ; auto-answer on the first ring: the firmware answers at once (until
+        ; a call is answered its TCP stack throws the caller's data away)
+        void strings.append(rp_cmd, iso:"S0=1\r")
         ubyte n = strings.length(rp_cmd)
         ubyte answer = 0
         if write_once(f, rp_cmd, n) == n
@@ -437,20 +438,25 @@ socket {
         }
         rp_file[slot] = f
         rp_first[slot] = 0
+        rp_ready[slot] = false
         return slot
     }
 
-    ; has a listening modem said RING?  Reads what it has said so far,
-    ; never waits.
-    sub ringing(ubyte slot) -> bool {
+    ; Has a listening modem answered a call (it auto-answers: RING, then
+    ; CONNECT)?  Reads its result lines up to the end of CONNECT, so the
+    ; caller's first data stays unread; never waits.
+    sub answered(ubyte slot) -> bool {
+        if rp_ready[slot]
+            return true
         ubyte[1] one
         while read_once(rp_file[slot], &one, 1) > 0 {
             if one[0] == 10 {
-                if rp_first[slot] == iso:'R' {
+                if rp_first[slot] == iso:'C' {
                     rp_first[slot] = 0
+                    rp_ready[slot] = true
                     return true
                 }
-                rp_first[slot] = 0
+                rp_first[slot] = 0              ; RING, NO CARRIER (the caller left)
             } else if one[0] != 13 and rp_first[slot] == 0
                 rp_first[slot] = one[0]
         }

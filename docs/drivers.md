@@ -541,10 +541,23 @@ SSID`, `SET PASS`).
   the port (`AT\Lport`: the manual's `AT\L=port` gives `ERROR`, the
   firmware reads the digits right after `\L`).  The firmware rings the
   first listening modem on hook when a call comes and drops the call when
-  there is none.  `accept()` answers (`ATA`): that modem becomes the new
+  there is none.  The listening modem answers by itself (`S0=1`): until a
+  call is answered, the firmware's TCP stack throws away what the caller
+  sends.  With `ATA` from `accept()`, 3 calls in 10 that spoke first lost
+  their first line; with the modem answering, none in 20.  `accept()`
+  takes the answered call (`CONNECT`): that modem becomes the new
   socket's, and another modem listens in its place, when one is free
   (until then calls are refused).  The telnet console's port gives
   `EADDRINUSE`.
+- **A program stopped from outside keeps its modems.**  The firmware
+  hangs up a program's connections, and stops its listeners, only when
+  its chain of programs ends, not when it is stopped (a BREAK, which
+  `rp6502.py run` sends before each load).  So a program that is stopped
+  while it has connections open leaves them open, using up the four
+  modems, and a listener left that way takes calls on its port that
+  nobody answers.  The monitor's `REBOOT` (or the reboot button) clears
+  them.  A program that ends by itself closes them (`close_all()`, see
+  [the API](api.md)).
 - `send()` and `recv()` move at most 512 bytes (one call of the RIA, its
   stack); `send()` gives 0 when the modem takes nothing now.
 - **The peer's close.**  The modem has no call for its state, only the
