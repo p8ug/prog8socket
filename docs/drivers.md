@@ -536,8 +536,15 @@ SSID`, `SET PASS`).
   modem looks names up.  A name that is not found and a refused
   connection both give `NO CARRIER`: a name gets `EHOSTUNREACH`, an
   address `ECONNREFUSED`.
-- TCP only (`SOCK_DGRAM`: `EOPNOTSUPP`); no half-close, no `local_ip()`,
-  no `listen()` yet (the modem has `AT\L=port` and `ATA`).
+- TCP only (`SOCK_DGRAM`: `EOPNOTSUPP`); no half-close, no `local_ip()`.
+- `listen()` takes a modem of its own (one of the four) that listens on
+  the port (`AT\Lport`: the manual's `AT\L=port` gives `ERROR`, the
+  firmware reads the digits right after `\L`).  The firmware rings the
+  first listening modem on hook when a call comes and drops the call when
+  there is none.  `accept()` answers (`ATA`): that modem becomes the new
+  socket's, and another modem listens in its place, when one is free
+  (until then calls are refused).  The telnet console's port gives
+  `EADDRINUSE`.
 - `send()` and `recv()` move at most 512 bytes (one call of the RIA, its
   stack); `send()` gives 0 when the modem takes nothing now.
 - **The peer's close.**  The modem has no call for its state, only the

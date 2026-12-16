@@ -5,13 +5,20 @@
 ; The machine has no sockets as such: it has modems ("Modem Emulation" in
 ; the machine's manual) that dial a host in place of a telephone number,
 ; opened as the file "AT:".  Each connection is one modem:
-;   - up to 4 at a time (MAX_CONNECTIONS), TCP only (SOCK_DGRAM:
-;     EOPNOTSUPP), no half-close, no own address, no listen() yet
+;   - up to 4 at a time (MAX_CONNECTIONS), listeners included; TCP only
+;     (SOCK_DGRAM: EOPNOTSUPP), no half-close, no own address
 ;   - the modem is set to plain TCP (\N0), no echo (E0), results in words
 ;     (V1) without the speed (X0), and no escape characters (S2=255: every
 ;     byte is data); ATDhost:port connects, and the modem looks the name up
 ;     (a name that is not found and a refused connection both give NO
 ;     CARRIER: a name gets EHOSTUNREACH, an address ECONNREFUSED)
+;   - listen(): a modem with AT\Lport (the manual's AT\L=port gives
+;     ERROR: the firmware reads the digits right after \L).  When a call
+;     comes the firmware rings the first listening modem on hook (RING),
+;     and drops the call when there is none; accept() answers (ATA), the
+;     modem becomes the new socket's, and a new modem listens in its place
+;     (when one is free: until then calls are refused).  The telnet
+;     console's port cannot be listened on (EADDRINUSE)
 ;   - the Wi-Fi itself is set up in the machine's monitor (SET SSID, SET
 ;     PASS); the emulator has no network: init() gives ENODEV there
 ;
@@ -60,9 +67,10 @@ socket {
     ubyte[MAX_CONNECTIONS] rp_have              ; bytes in the stash
     ubyte[MAX_CONNECTIONS] rp_at                ; the next one to give
     bool[MAX_CONNECTIONS] rp_closed             ; the peer closed (NO CARRIER read)
+    ubyte[MAX_CONNECTIONS] rp_first             ; a listener: first letter of the result line so far
 
     ; the modem's settings, as the first command of its file name
-    str rp_modem = iso:"AT:E0V1X0\\N0S2=255"
+    str rp_modem = iso:"AT:E0V1X0\\N0S2=255S0=0"
     ubyte[80] rp_cmd
     ubyte[40] rp_line                           ; the modem's last result line
     str info_buffer = "?" * 40
@@ -144,18 +152,9 @@ socket {
             errno = EMFILE
             return false
         }
-        ubyte f = diskio.open(rp_modem, diskio.O_RDWR)
-        if f == diskio.NONE {
-            ; all of the machine's modems in use (by another program's
-            ; files too), or no radio
-            errno = EMFILE
+        ubyte f = open_modem()
+        if f == $ff
             return false
-        }
-        if result(f, 120) != iso:'O' {
-            diskio.close(f)
-            errno = EIO
-            return false
-        }
         void strings.copy(iso:"ATD", rp_cmd)
         void strings.append(rp_cmd, host)
         void strings.append(rp_cmd, iso:":")
@@ -307,11 +306,13 @@ socket {
     sub close(ubyte fd) -> bool {
         if not valid_fd(fd)
             return false
-        if sock_state[fd] == STATE_CONNECTED or sock_state[fd] == STATE_EOF {
+        if sock_state[fd] == STATE_CONNECTED or sock_state[fd] == STATE_EOF or sock_state[fd] == STATE_LISTENING {
             ubyte slot = sock_handle[fd]
-            ; closing the modem's file hangs up
-            diskio.close(rp_file[slot])
-            rp_file[slot] = $ff
+            ; closing the modem's file hangs up (or stops listening)
+            if slot != $ff {
+                diskio.close(rp_file[slot])
+                rp_file[slot] = $ff
+            }
         }
         free_fd(fd)
         errno = EOK
@@ -321,20 +322,140 @@ socket {
     sub listen(ubyte fd, uword port) -> bool {
         if not valid_fd(fd)
             return false
-        errno = EOPNOTSUPP
-        return false
+        if sock_state[fd] != STATE_CREATED {
+            errno = EISCONN
+            return false
+        }
+        if sock_type[fd] != SOCK_STREAM {
+            errno = EOPNOTSUPP
+            return false
+        }
+        if port == 0 {
+            errno = EINVAL
+            return false
+        }
+        ubyte slot = listener(port)
+        if slot == $ff
+            return false
+        sock_handle[fd] = slot
+        sock_port[fd] = port
+        sock_state[fd] = STATE_LISTENING
+        errno = EOK
+        return true
     }
 
+    ; Never waits for a call: the new socket when one came (answered, which
+    ; takes a moment), else INVALID_SOCKET with errno EWOULDBLOCK.
     sub accept(ubyte fd) -> ubyte {
         if not valid_fd(fd)
             return INVALID_SOCKET
-        errno = EOPNOTSUPP
-        return INVALID_SOCKET
+        if sock_state[fd] != STATE_LISTENING {
+            errno = EINVAL
+            return INVALID_SOCKET
+        }
+        ubyte slot = sock_handle[fd]
+        if slot == $ff {
+            ; no modem listens yet (none was free after the last accept())
+            slot = listener(sock_port[fd])
+            if slot == $ff {
+                errno = EWOULDBLOCK
+                return INVALID_SOCKET
+            }
+            sock_handle[fd] = slot
+        }
+        if not ringing(slot) {
+            errno = EWOULDBLOCK
+            return INVALID_SOCKET
+        }
+        ubyte nfd = create(SOCK_STREAM)
+        if nfd == INVALID_SOCKET
+            return INVALID_SOCKET               ; (it rings again)
+        ubyte f = rp_file[slot]
+        if write_once(f, iso:"ATA\r", 4) != 4 or result(f, 3 * 60) != iso:'C' {
+            ; the caller is gone already
+            free_fd(nfd)
+            errno = EWOULDBLOCK
+            return INVALID_SOCKET
+        }
+        ; the modem is the new socket's now, and another one listens
+        rp_have[slot] = 0
+        rp_at[slot] = 0
+        rp_closed[slot] = false
+        sock_handle[nfd] = slot
+        sock_port[nfd] = sock_port[fd]
+        sock_state[nfd] = STATE_CONNECTED
+        sock_handle[fd] = listener(sock_port[fd])
+        errno = EOK
+        return nfd
     }
 
     ; ------------------------------------------------------------------
     ; inside
     ; ------------------------------------------------------------------
+
+    ; A modem with our settings: its descriptor, $ff (errno set) when
+    ; there is none
+    sub open_modem() -> ubyte {
+        ubyte f = diskio.open(rp_modem, diskio.O_RDWR)
+        if f == diskio.NONE {
+            ; all of the machine's modems in use (by another program's
+            ; files too), or no radio
+            errno = EMFILE
+            return $ff
+        }
+        if result(f, 120) != iso:'O' {
+            diskio.close(f)
+            errno = EIO
+            return $ff
+        }
+        return f
+    }
+
+    ; a modem in a free slot that listens on port: the slot, $ff (errno
+    ; set) when it cannot
+    sub listener(uword port) -> ubyte {
+        ubyte slot = free_slot()
+        if slot == $ff {
+            errno = EMFILE
+            return $ff
+        }
+        ubyte f = open_modem()
+        if f == $ff
+            return $ff
+        void strings.copy(iso:"AT\\L", rp_cmd)      ; (no "=": the firmware takes none)
+        void strings.append(rp_cmd, conv.str_uw(port))
+        void strings.append(rp_cmd, iso:"\r")
+        ubyte n = strings.length(rp_cmd)
+        ubyte answer = 0
+        if write_once(f, rp_cmd, n) == n
+            answer = result(f, 120)
+        if answer != iso:'O' {
+            diskio.close(f)
+            ; ERROR: the telnet console's port
+            errno = if answer == iso:'E' EADDRINUSE else EIO
+            return $ff
+        }
+        rp_file[slot] = f
+        rp_first[slot] = 0
+        return slot
+    }
+
+    ; has a listening modem said RING?  Reads what it has said so far,
+    ; never waits.
+    sub ringing(ubyte slot) -> bool {
+        ubyte[1] one
+        while read_once(rp_file[slot], &one, 1) > 0 {
+            if one[0] == 10 {
+                if rp_first[slot] == iso:'R' {
+                    rp_first[slot] = 0
+                    return true
+                }
+                rp_first[slot] = 0
+            } else if one[0] != 13 and rp_first[slot] == 0
+                rp_first[slot] = one[0]
+        }
+        return false
+    }
 
     sub free_slot() -> ubyte {
         ubyte s
