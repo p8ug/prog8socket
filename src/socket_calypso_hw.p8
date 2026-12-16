@@ -274,6 +274,107 @@ _handshake
         return result
     }
 
+    ; The description of net.bin below the capability bits: our proposal,
+    ; not (yet) the upstream API's.  The data grows down from $a0fd, the
+    ; jump table up from $a015.  Every net.bin so far has zeros there
+    ; (the area up to the capability bits is zero filled): layout 0, not
+    ; described.
+    ;   $a0f4      the version of this layout, 0: none of these fields
+    ;   $a0f5      the number of sockets (the API promises at least 4)
+    ;   $a0f6-f9   the implementation: 4 ASCII bytes, "CALY", "ZIMO", ...
+    ;   $a0fa-fd   the socket feature bits (32, low byte first), FEAT_*
+    const uword LAYOUT_ADDR = $a0f4
+    const uword SOCKETS_ADDR = $a0f5
+    const uword IMPL_ADDR = $a0f6
+    const ubyte IMPL_LEN = 4
+    const uword FEATURES_ADDR = $a0fa
+
+    ; Socket feature bits: one per feature, unlike the capability bits
+    ; (one per release's set of features).  The first eight are in the
+    ; capability bits' sets 1 and 2 (see docs/calypso.md).
+    const long FEAT_SOCK_ERROR   = 1 << 0     ; error bit 2 and code in bits 5-7
+    const long FEAT_TCP_SEND     = 1 << 1     ; net_send takes what fits, 0 when full
+    const long FEAT_POLL_SYNC    = 1 << 2     ; net_poll waits for the board
+    const long FEAT_UDP_BIND     = 1 << 3     ; UDP net_open fails on a port in use
+    const long FEAT_OPEN_STATUS  = 1 << 4     ; a failed net_open shows at once
+    const long FEAT_REOPEN       = 1 << 5     ; net_open closes a socket still open
+    const long FEAT_HALF_CLOSE   = 1 << 6     ; peer closed bit 3, sending still works
+    const long FEAT_UDP_SEND     = 1 << 7     ; net_send on a UDP socket
+    const long FEAT_OPEN_NAME    = 1 << 8     ; proposed: open by host name
+    const long FEAT_ERR_NOHOST   = 1 << 9     ; proposed: "host not found" error code
+    const long FEAT_INFO         = 1 << 10    ; proposed: info call
+    const long FEAT_INIT         = 1 << 11    ; proposed: init call
+    const long FEAT_LISTEN       = 1 << 12    ; proposed: listen / accept
+    const long FEAT_LOCAL_ADDR   = 1 << 13    ; proposed: own address
+    const long FEAT_TCP          = 1 << 14    ; SOCK_TCP
+    const long FEAT_UDP_RECV     = 1 << 15    ; SOCK_UDP receive
+    const long FEAT_RAW          = 1 << 16    ; SOCK_RAW
+    const long FEAT_DBG          = 1 << 17    ; SOCK_DBG
+    const long FEAT_SERIAL       = 1 << 18    ; SOCK_SERIAL
+    ; what the capability bits' set 2 stands for (the "full" firmware)
+    const long FEAT_SET2 = FEAT_OPEN_STATUS | FEAT_REOPEN | FEAT_HALF_CLOSE | FEAT_UDP_SEND | FEAT_UDP_RECV
+
+    ; the loaded net.bin's layout version (see LAYOUT_ADDR), 0: not described
+    sub layout() -> ubyte {
+        ubyte old = cx16.getrambank()
+        cx16.rambank(netbank)
+        ubyte result = @(LAYOUT_ADDR)
+        cx16.rambank(old)
+        return result
+    }
+
+    ; its number of sockets, its socket feature bits (only with a layout)
+    sub sockets() -> ubyte {
+        ubyte old = cx16.getrambank()
+        cx16.rambank(netbank)
+        ubyte result = @(SOCKETS_ADDR)
+        cx16.rambank(old)
+        return result
+    }
+
+    sub features() -> long {
+        ubyte old = cx16.getrambank()
+        cx16.rambank(netbank)
+        long result = peekl(FEATURES_ADDR)
+        cx16.rambank(old)
+        return result
+    }
+
+    ; its implementation (see IMPL_ADDR), "" without a layout; stops at the
+    ; first byte that is not printable ASCII
+    str impl_name = "????"
+    sub impl() -> uword {
+        ubyte old = cx16.getrambank()
+        cx16.rambank(netbank)
+        ubyte i = 0
+        if @(LAYOUT_ADDR) != 0 {
+            while i < IMPL_LEN {
+                ubyte c = @(IMPL_ADDR + i)
+                if c < $20 or c > $7e
+                    break
+                impl_name[i] = c
+                i++
+            }
+        }
+        impl_name[i] = 0
+        cx16.rambank(old)
+        return impl_name
+    }
+
+    ; The file load() reads net.bin from.  0 (the default): netfile_calypso,
+    ; and if that does not load, netfile_zimodem.  A Calypso always
+    ; serves its own net.bin for "//:net.bin" (not the SD card's), so with
+    ; a Calypso the first one loads; without one, the ZiModem
+    ; implementation for the serial / WiFi card does (or a NET.BIN in the
+    ; SD card's root directory, if there is one).  Set it before
+    ; socket.init() to choose, e.g. netfile_zimodem on an X16 with both
+    ; cards.
+    uword netfile
+    str netfile_calypso = "//:net.bin"
+    str netfile_zimodem = "//:netzi.bin"
+    ; the file load() loaded, 0 if none
+    uword loaded_file
+
     ; load net.bin into $A000 of bank netbank (taking the top bank if it
     ; is 0); the bank selected before is selected again after
     sub load() -> bool {
@@ -281,8 +382,21 @@ _handshake
             netbank = lsb(cx16.numbanks() - 1)
         ubyte old = cx16.getrambank()
         cx16.rambank(netbank)
-        bool result = socket_loader.loadbank($a000, "//:net.bin", false)
+        bool result
+        if netfile != 0 {
+            loaded_file = netfile
+            result = socket_loader.loadbank($a000, loaded_file, false)
+        } else {
+            loaded_file = netfile_calypso
+            result = socket_loader.loadbank($a000, loaded_file, false)
+            if not result {
+                loaded_file = netfile_zimodem
+                result = socket_loader.loadbank($a000, loaded_file, false)
+            }
+        }
         cx16.rambank(old)
+        if not result
+            loaded_file = 0
         return result
     }
 }

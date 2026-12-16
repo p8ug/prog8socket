@@ -87,8 +87,17 @@ socket {
             errno = ENODEV
             return false
         }
+        impl = socket_calypso_hw.impl()
         fw_caps = socket_calypso_hw.caps()
-        if fw_caps != 0 {
+        fw_layout = socket_calypso_hw.layout()
+        fw_features = 0
+        if fw_layout != 0 {
+            ; described (see socket_calypso_hw.LAYOUT_ADDR): newer than the
+            ; bug fixes; the feature bits say what more it has
+            fw_features = socket_calypso_hw.features()
+            fixed_fw = true
+            full_fw = fw_features & socket_calypso_hw.FEAT_SET2 == socket_calypso_hw.FEAT_SET2
+        } else if fw_caps != 0 {
             fixed_fw = true
             full_fw = fw_caps & socket_calypso_hw.CAP_SET2 != 0
         } else {
@@ -121,8 +130,26 @@ socket {
     }
 
     str info_caps = iso:"calypso net.bin caps $0000"
+    ; net.bin's description (socket_calypso_hw.LAYOUT_ADDR): its layout
+    ; version (0: not described), its implementation ("CALY", "ZIMO", ...;
+    ; "" without a layout) and its socket feature bits
+    ubyte fw_layout
+    uword impl
+    long fw_features
+    str info_impl = "?" * 60
 
     sub driver_info() -> uword {
+        if fw_layout != 0 {
+            ; "ZIMO net.bin 4 sockets features $0000c00f caps $0001"
+            void strings.copy(impl, info_impl)
+            void strings.append(info_impl, iso:" net.bin ")
+            void strings.append(info_impl, conv.str_ub(socket_calypso_hw.sockets()))
+            void strings.append(info_impl, iso:" sockets features $")
+            void strings.append(info_impl, conv.str_ulhex(fw_features))
+            void strings.append(info_impl, iso:" caps $")
+            void strings.append(info_impl, conv.str_uwhex(fw_caps))
+            return info_impl
+        }
         if fw_caps != 0 {
             void strings.copy(conv.str_uwhex(fw_caps), &info_caps + len(info_caps) - 4)
             return info_caps

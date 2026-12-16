@@ -154,6 +154,37 @@ copy built into it, not a file on the SD card, so `net.bin` always
 matches the flashed firmware).  Source of
 `net.bin`: <https://codeberg.org/smrobtzz/x16-esp-fw>.
 
+- Which file: `socket_calypso_hw.netfile`, set before `init()`.  Left
+  at 0, `init()` loads `//:net.bin` and, if that fails, `//:netzi.bin`.
+  `netzi.bin` is meant for another implementation of the same API: one
+  for the serial / WiFi card with ZiModem (not written yet).  It gets its
+  own name because a Calypso always serves its own `net.bin`, never the
+  SD card's.  So with a Calypso the first name loads; without one, the
+  second, unless a `NET.BIN` sits in the SD card's root directory.  On
+  an X16 with both cards, set `netfile` to
+  `socket_calypso_hw.netfile_zimodem` to use the ZiModem card.
+  `socket_calypso_hw.loaded_file` says which file was loaded.
+- A `net.bin` can describe itself just below the capability bits.  This
+  is our proposal, not (yet) part of the upstream API; every `net.bin`
+  so far has zeros there, which means "not described":
+
+  | Address | Size | Field |
+  |---|---|---|
+  | `$A0F4` | 1 | layout version, 0: none of these fields (`layout()`) |
+  | `$A0F5` | 1 | number of sockets (`sockets()`) |
+  | `$A0F6`-`$A0F9` | 4 | implementation, ASCII: `CALY`, `ZIMO`, ... (`impl()`) |
+  | `$A0FA`-`$A0FD` | 4 | socket feature bits, low byte first (`features()`, `FEAT_*`) |
+
+  (all in `socket_calypso_hw`).  The data grows down from `$A0FD`, the
+  jump table up from `$A015`.  Unlike the capability bits, which stand
+  for a release's set of features each (and include the firmware's file
+  features), each socket feature has its own bit.  With a layout,
+  `init()` goes by the feature bits instead of the capability bits: half-close
+  and UDP need `FEAT_SET2` (open status, reopen, half-close, UDP send and
+  receive).  The driver uses 4 sockets whatever the count says (the API
+  promises at least 4).  `driver_info()` shows the description:
+  "ZIMO net.bin 4 sockets features $0000c00f caps $0001".
+
 - `net.bin` lives in RAM bank `socket_calypso_hw.netbank`, and every call
   into it goes through `JSRFAR` with that bank selected, so the program
   may have any bank selected (an overlay's, xmem's) when it calls the
