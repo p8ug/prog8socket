@@ -137,15 +137,15 @@ In `ETHML.BIN`:
 
 | CPU | What | Free |
 |---|---|---|
-| `$2000-$7302` | public jump table, state, two 1600-byte packet buffers, code | |
-| `$7303-$75FF` | | 765 bytes |
+| `$2000-$7377` | public jump table, state, two 1600-byte packet buffers, code | |
+| `$7378-$75FF` | | 648 bytes |
 | `$7600-$768F` | ML jump table and the routines after it | |
 | `$7690-$77BF` | | 304 bytes |
 | `$77C0-$77FF` | ML call staging area | |
 | `$7800-$7FFF` | | 2048 bytes |
 
-So about 3.1 KB for new code (as of December 2026, with the sockets,
-which took 495 bytes), against 93 bytes in the stock build.  New code past `$7800` needs its own `* = $7800` block,
+So about 2.9 KB for new code (as of December 2026, with the sockets,
+which took 572 bytes), against 93 bytes in the stock build.  New code past `$7800` needs its own `* = $7800` block,
 since the ML table and the staging area sit in between.  Bank 1 has room
 after mega-ip at `$1F000-$1F7FF` (and more with fewer sockets), but
 only for what mega-ip reaches by pointer or DMA, like the rings.
@@ -192,7 +192,7 @@ processes:
   socket's.  The driver waits for `connect()` and `resolve()` and makes
   one at a time, so they never overlap.
 
-It takes 495 bytes of code (only in the ML-only build: the stock build
+It takes 572 bytes of code and tables (only in the ML-only build: the stock build
 has no room).  mega-ip's own tests (`tests/test_sockets.py`, on its
 simulator) cover data and resets reaching the right socket, sends and
 retransmits of a socket that is not selected, a full ring in one and
