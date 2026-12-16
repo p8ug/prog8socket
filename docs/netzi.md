@@ -42,7 +42,7 @@ one.
 | `$A015` | `net_init` (proposed): res (`$04`) 0 when the modem is ready, 1 when there is none; looks again if the first call did not find one |
 | `$A018` | `net_info` (proposed): `$04`-`$05` the address (in this bank) of the modem's identification and speed, ASCII: "Zimodem ESP32 Firmware v4.0.2 230400" |
 | `$A0A0`-`$A0EF` | the library's command buffer (no room for it there) |
-| `$A0F4`-`$A0FD` | the description (proposed, see [drivers](drivers.md#calypso-commander-x16)): layout 1, 4 sockets, `ZIMO`, socket features `$00004E37` |
+| `$A0F4`-`$A0FD` | the description (proposed, see [drivers](drivers.md#calypso-commander-x16)): layout 1, 4 sockets, `ZIMO`, socket features `$00084E37` |
 | `$A0FE`-`$A0FF` | capability bits `$0001` |
 | `$A100`- | the Prog8 library (`netzi/netzi.p8`): its own jump table, code, variables, the packet slots; ends at about `$BFA1` |
 
@@ -51,11 +51,20 @@ Sources: `netzi/netzi_front.asm` (the first page, 64tass),
 `src/socket_zimodem.p8`), `netzi/netzi_uart.p8` (a copy of
 `src/cx16/socket_uart_platform.p8` that keeps no variable in zero
 page, as a library must not).  The first page calls the library's
-`start()` the first time any entry is called, keeping zero page
-`$02`-`$21` (the arguments) around it.
+`start()` the first time any entry is called, keeping the arguments
+(`$02`-`$18`) on the stack around it.
+
+Zero page: a call changes only `$02`-`$21` (`cx16.r0`-`r15`, where the
+arguments and results are, free for the callee as in the X16's
+conventions).  The library itself also uses Prog8's scratch registers,
+`$22`-`$23` and `$7a`-`$7f`, which another program may have its own
+variables in (cc65 keeps its stack pointer at `$22`): the first page
+swaps them out and back around every call.  The library has no zero
+page variables of its own, so `%zpreserved`/`%zpallowed` are not
+needed in a program that uses it.
 
 Socket features: `SOCK_ERROR`, `TCP_SEND`, `POLL_SYNC`, `OPEN_STATUS`,
-`REOPEN`, `ERR_NOHOST`, `INFO`, `INIT`, `TCP`.  Not: UDP, half-close,
+`REOPEN`, `ERR_NOHOST`, `INFO`, `INIT`, `TCP`, `SEND_STATUS`.  Not: UDP, half-close,
 raw, listen, local address.
 
 ## How the API maps onto ZiModem
@@ -103,14 +112,17 @@ On an X16 with the card (ZiModem v4.0.2, 230400 baud) and a Calypso,
 | nettest | 24 pass, 13 skip | 25 pass, 12 skip |
 | skips | UDP (10), half-close, listen, local ip | UDP (10), half-close, listen |
 | bench down 32k | 11.8 KB/s | 10.8 KB/s |
-| bench up 32k | 12.5 KB/s | 14.4 KB/s |
+| bench up 32k | 13.8 KB/s (first version 12.5) | 14.4 KB/s |
 | bench both ways 16k | 10.9 KB/s | 10.8 KB/s |
 | 10 minute soak | 6631 cycles, 0 failures | 7003 cycles, 0 failures |
 
-Uploads are slower: before each send the Calypso driver asks for the
-socket's status (the old Calypso firmware drops a send on a closed
-connection and calls it sent), and with nothing waiting `net_poll`
-sends an XON, a round trip per 256 bytes.  The local ip has no call in
+Uploads: at first the Calypso driver asked for the socket's status
+before each send (the old Calypso firmware drops a send on a closed
+connection and calls it sent), which cost `NETZI.BIN` an XON round trip
+per 256 bytes; with `FEAT_SEND_STATUS` it trusts `net_send`'s res
+instead.  The bytes go to the UART 16 at a time (its FIFO) rather than
+one per wait.  What is left is mostly the modem's: an `ATTn` and its
+`OK` per 256 bytes.  The local ip has no call in
 the Calypso API (`FEAT_LOCAL_ADDR` is proposed).
 
 Found on the way: the first version stuck in "multi" (256 byte rings,

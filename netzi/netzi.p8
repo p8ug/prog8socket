@@ -288,9 +288,7 @@ netzi {
                 return
             }
         }
-        uword i
-        for i in 0 to size - 1
-            netzi_uart.put(data[i])
+        void netzi_uart.write(data, size)
         if reply(WAIT_LONG) == R_OK {
             @($04) = 0
             pokew($05, size)

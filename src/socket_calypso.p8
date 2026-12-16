@@ -65,6 +65,9 @@ socket {
     ; ... with the enhancements: half-close, UDP send, open and send
     ; result codes
     bool full_fw
+    ; net_send's res says when the socket is not connected (the full
+    ; firmware, FEAT_SEND_STATUS): no status asked for before a send
+    bool send_status
     const ubyte HW_SOCKETS = 4
     ; connections that can be open at once (the portable name)
     const ubyte MAX_CONNECTIONS = HW_SOCKETS
@@ -120,6 +123,7 @@ socket {
             full_fw = fixed_fw and probe_full()
         }
         max_read = if fixed_fw MAX_RECV else 255
+        send_status = full_fw or fw_features & socket_calypso_hw.FEAT_SEND_STATUS != 0
         ; the Calypso board itself, or another implementation of the API
         ; (another card: its net_poll needs no SPI handshake, and its
         ; calls may wait on the jiffy clock, so interrupts stay on)
@@ -571,7 +575,7 @@ socket {
         }
         ubyte hw = sock_handle[fd]
         ubyte st
-        if not full_fw {
+        if not send_status {
             ; The old firmware drops a send on a socket that is no longer
             ; connected (also after the peer's FIN) but reports it as
             ; sent: ask first.
@@ -585,7 +589,7 @@ socket {
         socket_calypso_hw.net_send()
         ; the full firmware: 1 when nothing can be sent (not connected);
         ; 0 sent (send buffer full) is "try again"
-        if full_fw and socket_calypso_hw.send.res != 0
+        if send_status and socket_calypso_hw.send.res != 0
             return send_failed(hw, hw_status(hw))
         errno = EOK
         return socket_calypso_hw.send.sent_sz

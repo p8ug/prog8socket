@@ -14,8 +14,10 @@
 ;
 ; A Prog8 library starts with a jmp to its start(), which sets up its
 ; variables (and here finds the modem): every entry calls it the first
-; time.  The arguments in zero page ($02-$21, cx16.r0-r15) are kept
-; around that call.
+; time, the arguments in zero page kept around that call.  Of the zero
+; page only $02-$21 (cx16.r0-r15, where the arguments and results are)
+; changes in a call: what else the library uses (Prog8's scratch
+; registers) is put back.
 ;
 
 LIB         = $a100             ; the library: jmp start, then its jump table
@@ -31,23 +33,23 @@ LIB         = $a100             ; the library: jmp start, then its jump table
             jmp  e_init         ; $a015 (proposed)
             jmp  e_info         ; $a018 (proposed)
 
-e_open      jsr  ensure
-            jmp  LIB+3
-e_close     jsr  ensure
-            jmp  LIB+6
-e_send      jsr  ensure
-            jmp  LIB+9
-e_recv      jsr  ensure
-            jmp  LIB+12
-e_poll      jsr  ensure
-            jmp  LIB+15
+e_open      ldx  #3             ; the library's jump table: LIB+3 on
+            bra  enter
+e_close     ldx  #6
+            bra  enter
+e_send      ldx  #9
+            bra  enter
+e_recv      ldx  #12
+            bra  enter
+e_poll      ldx  #15
+            bra  enter
 e_gethostbyname
-            jsr  ensure
-            jmp  LIB+18
-e_init      jsr  ensure
-            jmp  LIB+21
-e_info      jsr  ensure
-            jmp  LIB+24
+            ldx  #18
+            bra  enter
+e_init      ldx  #21
+            bra  enter
+e_info      ldx  #24
+            bra  enter
 
 ; net_caps: the capability bits in $04-$05
 e_caps      lda  CAPS
@@ -56,31 +58,60 @@ e_caps      lda  CAPS
             sta  $05
             rts
 
-; the library's start() the first time, zero page $02-$21 kept around it
+; Every entry but net_caps: the library's routine at LIB+X.  It may use
+; zero page $02-$21 (cx16.r0-r15: the arguments and results) and Prog8's
+; scratch registers, $22-$23 and $7a-$7f.  Those are the caller's (a C
+; program's stack pointer is at $22): swapped out around the call.
+enter       stx  vec
+            jsr  swap
+            jsr  ensure
+            jsr  call
+swap        ldx  #5             ; $7a-$7f <-> keep+2
+-           lda  $7a,x
+            ldy  keep+2,x
+            sta  keep+2,x
+            sty  $7a,x
+            dex
+            bpl  -
+            ldx  #1             ; $22-$23 <-> keep
+-           lda  $22,x
+            ldy  keep,x
+            sta  keep,x
+            sty  $22,x
+            dex
+            bpl  -
+            rts
+call        jmp  (vec)
+
+; the library's start() the first time, the arguments ($02-$18) kept on
+; the stack around it
 ensure      bit  started
             bmi  +
-            ldx  #31
+            ldx  #$18-$02
 -           lda  $02,x
-            sta  zp_keep,x
+            pha
             dex
             bpl  -
             jsr  LIB
-            ldx  #31
--           lda  zp_keep,x
+            ldx  #0
+-           pla
             sta  $02,x
-            dex
-            bpl  -
-            lda  #$80
-            sta  started
+            inx
+            cpx  #$18-$02+1
+            bne  -
+            dec  started        ; $ff: started
 +           rts
 
+vec         .word LIB
 started     .byte 0
-zp_keep     .fill 32
+keep        .fill 8
 
 ; the library's command buffer (netzi.cmd): 80 bytes
             .cerror * > $a0a0, "the first page's code is too long"
             .fill $a0a0 - *, 0
 CMD         .fill 80
+
+            .cerror * > $a0f4, "the first page's code is too long"
 
 ; the socket feature bits (socket_calypso_hw.FEAT_*)
 FEAT_SOCK_ERROR  = 1 << 0
@@ -92,7 +123,8 @@ FEAT_ERR_NOHOST  = 1 << 9
 FEAT_INFO        = 1 << 10
 FEAT_INIT        = 1 << 11
 FEAT_TCP         = 1 << 14
-FEATURES = FEAT_SOCK_ERROR | FEAT_TCP_SEND | FEAT_POLL_SYNC | FEAT_OPEN_STATUS | FEAT_REOPEN | FEAT_ERR_NOHOST | FEAT_INFO | FEAT_INIT | FEAT_TCP
+FEAT_SEND_STATUS = 1 << 19
+FEATURES = FEAT_SOCK_ERROR | FEAT_TCP_SEND | FEAT_POLL_SYNC | FEAT_OPEN_STATUS | FEAT_REOPEN | FEAT_ERR_NOHOST | FEAT_INFO | FEAT_INIT | FEAT_TCP | FEAT_SEND_STATUS
 
             .fill $a0f4 - *, 0
             .byte 1             ; $a0f4 layout version

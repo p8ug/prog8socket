@@ -382,4 +382,62 @@ _digits     lda  (cx16.r0),y
         }
         set_reg(THR, b)
     }
+
+    ; Send size bytes: 16 (the FIFO) each time the transmit FIFO is empty;
+    ; the UART holds them while the modem says wait (automatic RTS/CTS).
+    ; False when there was no room for about a second (counted in stalls).
+    asmsub write(uword buf @R0, uword size @R1) clobbers(A, X, Y) -> bool @Pc {
+        %asm {{
+            lda  p8v_base           ; W2 = the UART (register 0: THR)
+            sta  P8ZP_SCRATCH_W2
+            lda  p8v_base+1
+            sta  P8ZP_SCRATCH_W2+1
+            clc                     ; R2 = the line status register
+            lda  p8v_base
+            adc  #5
+            sta  cx16.r2
+            lda  p8v_base+1
+            adc  #0
+            sta  cx16.r2+1
+_chunk      lda  cx16.r1
+            ora  cx16.r1+1
+            beq  _done
+            lda  #8                 ; 8 x 65536 polls: about a second
+            sta  cx16.r3L
+            ldx  #0
+            ldy  #0
+_wait       lda  (cx16.r2)
+            and  #%00100000         ; THRE: the transmit FIFO is empty
+            bne  _room
+            dey
+            bne  _wait
+            dex
+            bne  _wait
+            dec  cx16.r3L
+            bne  _wait
+            inc  p8v_stalls
+            bne  +
+            inc  p8v_stalls+1
++           clc
+            rts
+_room       ldx  #16
+_byte       lda  (cx16.r0)
+            sta  (P8ZP_SCRATCH_W2)
+            inc  cx16.r0
+            bne  +
+            inc  cx16.r0+1
++           lda  cx16.r1
+            bne  +
+            dec  cx16.r1+1
++           dec  cx16.r1
+            lda  cx16.r1
+            ora  cx16.r1+1
+            beq  _done
+            dex
+            bne  _byte
+            bra  _chunk
+_done       sec
+            rts
+        }}
+    }
 }

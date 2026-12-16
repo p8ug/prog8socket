@@ -194,7 +194,10 @@ matches the flashed firmware).  Source of
   features), each socket feature has its own bit.  With a layout,
   `init()` goes by the feature bits instead of the capability bits: half-close
   and UDP need `FEAT_SET2` (open status, reopen, half-close, UDP send and
-  receive).  The driver uses 4 sockets whatever the count says (the API
+  receive, send status).  With `FEAT_SEND_STATUS` (bit 19, proposed:
+  `net_send` gives res 1 when the socket is not connected) the driver
+  trusts that instead of asking for the socket's status before each
+  send, as it must with the old firmware.  The driver uses 4 sockets whatever the count says (the API
   promises at least 4).  `driver_info()` shows the description:
   "ZIMO net.bin 4 sockets features $0000c00f caps $0001".
 

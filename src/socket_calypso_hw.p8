@@ -346,8 +346,9 @@ _handshake
     const long FEAT_RAW          = 1 << 16    ; SOCK_RAW
     const long FEAT_DBG          = 1 << 17    ; SOCK_DBG
     const long FEAT_SERIAL       = 1 << 18    ; SOCK_SERIAL
+    const long FEAT_SEND_STATUS  = 1 << 19    ; proposed: net_send res 1 when not connected
     ; what the capability bits' set 2 stands for (the "full" firmware)
-    const long FEAT_SET2 = FEAT_OPEN_STATUS | FEAT_REOPEN | FEAT_HALF_CLOSE | FEAT_UDP_SEND | FEAT_UDP_RECV
+    const long FEAT_SET2 = FEAT_OPEN_STATUS | FEAT_REOPEN | FEAT_HALF_CLOSE | FEAT_UDP_SEND | FEAT_UDP_RECV | FEAT_SEND_STATUS
 
     ; the loaded net.bin's layout version (see LAYOUT_ADDR), 0: not described
     sub layout() -> ubyte {
