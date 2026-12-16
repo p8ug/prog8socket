@@ -77,6 +77,9 @@ socket_calypso_hw {
     const ubyte SOCK_ERR_MASK  = $e0
     const ubyte SOCK_ERR_RST   = $20    ; reset (connect: refused)
     const ubyte SOCK_ERR_CLSD  = $40
+    ; proposed (FEAT_ERR_NOHOST): a host name that did not resolve, for an
+    ; implementation that looks names up only as it connects (ZiModem)
+    const ubyte SOCK_ERR_NOHOST = $60
     const ubyte SOCK_ERR_OTHER = $e0
 
     ; SOCK_DBG data looks like:
@@ -143,6 +146,38 @@ socket_calypso_hw {
         &ubyte[4] socket = $0004
     }
     extsub @bank netbank $a00c = net_poll() clobbers(A,X,Y)
+
+    ; Proposed (not upstream's; FEAT_INIT, FEAT_INFO): an implementation
+    ; that has to find its hardware (the ZiModem one) does it here.  res
+    ; 0: ready, 1: no device.
+    sub init() {
+        &ubyte res = $0004
+    }
+    extsub @bank netbank $a015 = net_init() clobbers(A,X,Y)
+
+    ; the implementation's own description, ASCII, in netbank (read it with
+    ; netbank selected, see info_text())
+    sub info() {
+        &uword text = $0004
+    }
+    extsub @bank netbank $a018 = net_info() clobbers(A,X,Y)
+
+    ; net_info's text copied out of netbank (at most 63 characters)
+    str info_buffer = "?" * 63
+    sub info_text() -> uword {
+        net_info()
+        uword text = socket_calypso_hw.info.text
+        ubyte old = cx16.getrambank()
+        cx16.rambank(netbank)
+        ubyte i = 0
+        while i < len(info_buffer) - 1 and @(text + i) != 0 {
+            info_buffer[i] = @(text + i)
+            i++
+        }
+        info_buffer[i] = 0
+        cx16.rambank(old)
+        return info_buffer
+    }
 
     ; net_poll, but only while the board is armed for a request: the
     ; handshake byte (Rd_BUF address 0, see x16/common/spi.asm) must read 1
@@ -361,42 +396,69 @@ _handshake
         return impl_name
     }
 
-    ; The file load() reads net.bin from.  0 (the default): netfile_calypso,
-    ; and if that does not load, netfile_zimodem.  A Calypso always
-    ; serves its own net.bin for "//:net.bin" (not the SD card's), so with
-    ; a Calypso the first one loads; without one, the ZiModem
-    ; implementation for the serial / WiFi card does (or a NET.BIN in the
-    ; SD card's root directory, if there is one).  Set it before
-    ; socket.init() to choose, e.g. netfile_zimodem on an X16 with both
-    ; cards.
+    ; Which file holds net.bin, first match wins:
+    ;   1. netfile, set by the program before socket.init()
+    ;   2. the first word of NET.CFG in the SD card's root directory (the
+    ;      machine owner's choice for every program), e.g. "NETZI.BIN"
+    ;   3. netfile_calypso, then netfile_zimodem (socket.init() tries the
+    ;      next when one does not load, or says it found no device)
+    ; A Calypso always serves its own net.bin for "//:net.bin" (not the SD
+    ; card's), so with a Calypso the first one loads; without one, the
+    ; ZiModem implementation for the serial / WiFi card does (or a NET.BIN
+    ; in the SD card's root directory, if there is one).  docs/netzi.md.
     uword netfile
     str netfile_calypso = "//:net.bin"
     str netfile_zimodem = "//:netzi.bin"
+    str netfile_config = "//:net.cfg"
     ; the file load() loaded, 0 if none
     uword loaded_file
 
-    ; load net.bin into $A000 of bank netbank (taking the top bank if it
-    ; is 0); the bank selected before is selected again after
-    sub load() -> bool {
+    ; The file the program (netfile) or NET.CFG names, 0 for neither.
+    ; NET.CFG: ASCII (or PETSCII), its first word is the file name, upper
+    ; or lower case, "//:" put in front unless it has a ':'.  The rest of
+    ; the line is kept for settings of the implementation (later).
+    str config_name = "?" * 40
+    sub chosen_file() -> uword {
+        if netfile != 0
+            return netfile
+        if not diskio.f_open(netfile_config)
+            return 0
+        ubyte[40] line
+        ubyte n = lsb(diskio.f_read(&line, len(line) - 1))
+        diskio.f_close()
+        line[n] = 0
+        ubyte i = 0
+        while i < n and (line[i] == ' ' or line[i] == 9)
+            i++
+        ubyte first = i
+        bool colon = false
+        while i < n and line[i] > ' ' {
+            if line[i] == ':'
+                colon = true
+            if line[i] >= $61 and line[i] <= $7a
+                line[i] -= $20                  ; ASCII lower case: as PETSCII
+            i++
+        }
+        if i == first
+            return 0                            ; no word: the default search
+        line[i] = 0
+        config_name[0] = 0
+        if not colon
+            void strings.copy("//:", config_name)
+        void strings.append(config_name, &line + first)
+        return config_name
+    }
+
+    ; load the net.bin in file `name` into $A000 of bank netbank (taking the
+    ; top bank if it is 0); the bank selected before is selected again after
+    sub load(uword name) -> bool {
         if netbank == 0
             netbank = lsb(cx16.numbanks() - 1)
         ubyte old = cx16.getrambank()
         cx16.rambank(netbank)
-        bool result
-        if netfile != 0 {
-            loaded_file = netfile
-            result = socket_loader.loadbank($a000, loaded_file, false)
-        } else {
-            loaded_file = netfile_calypso
-            result = socket_loader.loadbank($a000, loaded_file, false)
-            if not result {
-                loaded_file = netfile_zimodem
-                result = socket_loader.loadbank($a000, loaded_file, false)
-            }
-        }
+        bool result = socket_loader.loadbank($a000, name, false)
         cx16.rambank(old)
-        if not result
-            loaded_file = 0
+        loaded_file = if result name else 0
         return result
     }
 }

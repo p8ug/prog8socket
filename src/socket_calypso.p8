@@ -82,8 +82,23 @@ socket {
     ; jiffies connect() waits for the connection
     uword connect_timeout = 10 * 60
 
+    ; Load net.bin and see what it is.  The file: the program's choice or
+    ; NET.CFG's (socket_calypso_hw.chosen_file()), else the Calypso's
+    ; net.bin and then the ZiModem one, NETZI.BIN; from that default
+    ; search the next one is tried when one does not load or finds no
+    ; device (net_init).
     sub init() -> bool {
-        if not socket_calypso_hw.load() {
+        uword chosen = socket_calypso_hw.chosen_file()
+        if chosen != 0
+            return start(chosen)
+        if start(socket_calypso_hw.netfile_calypso)
+            return true
+        return start(socket_calypso_hw.netfile_zimodem)
+    }
+
+    ; load the net.bin in this file and set up for it
+    sub start(uword file) -> bool {
+        if not socket_calypso_hw.load(file) {
             errno = ENODEV
             return false
         }
@@ -105,9 +120,24 @@ socket {
             full_fw = fixed_fw and probe_full()
         }
         max_read = if fixed_fw MAX_RECV else 255
+        ; the Calypso board itself, or another implementation of the API
+        ; (another card: its net_poll needs no SPI handshake, and its
+        ; calls may wait on the jiffy clock, so interrupts stay on)
+        spi_board = @(impl) == 0 or strings.compare(impl, iso:"CALY") == 0
+        if fw_features & socket_calypso_hw.FEAT_INIT != 0 {
+            ; it finds its hardware (or found it as it was loaded)
+            socket_calypso_hw.net_init()
+            if socket_calypso_hw.init.res != 0 {
+                errno = ENODEV
+                return false
+            }
+        }
         errno = EOK
         return true
     }
+
+    ; the Calypso board (see init())
+    bool spi_board = true
 
     ; The firmware with the enhancements fails net_open at once for a
     ; TCP connection to address 0 (res 1); the one with the bug fixes
@@ -161,7 +191,11 @@ socket {
         return iso:"calypso net.bin (old firmware)"
     }
 
+    ; what the net.bin says about itself (FEAT_INFO: the ZiModem one gives
+    ; the modem's identification and speed), else ""
     sub driver_status() -> uword {
+        if fw_features & socket_calypso_hw.FEAT_INFO != 0
+            return socket_calypso_hw.info_text()
         return iso:""
     }
 
@@ -292,6 +326,10 @@ socket {
 
     ; all four status bytes into socket_calypso_hw.poll.socket
     sub poll_all() {
+        if not spi_board {
+            socket_calypso_hw.net_poll()
+            return
+        }
         sys.set_irqd()
         if SAFE_POLL
             socket_calypso_hw.net_poll_safe()
@@ -447,6 +485,8 @@ socket {
                 errno = EIO
                 if (st & socket_calypso_hw.SOCK_ERR_MASK) == socket_calypso_hw.SOCK_ERR_RST
                     errno = ECONNREFUSED
+                if (st & socket_calypso_hw.SOCK_ERR_MASK) == socket_calypso_hw.SOCK_ERR_NOHOST
+                    errno = EHOSTUNREACH
                 return false
             }
             if cbm.RDTIM16() - t0 >= connect_timeout {
@@ -617,9 +657,11 @@ socket {
         socket_calypso_hw.recv.socket = hw
         socket_calypso_hw.recv.buf_sz = size
         socket_calypso_hw.recv.buf = buf
-        sys.set_irqd()
+        if spi_board
+            sys.set_irqd()
         socket_calypso_hw.net_recv()
-        sys.clear_irqd()
+        if spi_board
+            sys.clear_irqd()
         uword n = socket_calypso_hw.recv.recv_sz
         ubyte res = socket_calypso_hw.recv.res
         if n != 0 {
@@ -676,9 +718,11 @@ socket {
             socket_calypso_hw.recv.socket = hw
             socket_calypso_hw.recv.buf_sz = DGRAM_SZ
             socket_calypso_hw.recv.buf = dgram
-            sys.set_irqd()
+            if spi_board
+                sys.set_irqd()
             socket_calypso_hw.net_recv()
-            sys.clear_irqd()
+            if spi_board
+                sys.clear_irqd()
             uword n = socket_calypso_hw.recv.recv_sz
             if n == 0 {
                 errno = EWOULDBLOCK

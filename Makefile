@@ -69,7 +69,7 @@ CONFIG	= build/gen/nettest_config.p8
 PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg build/nettestc64wic.prg build/soakc64wic.prg
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/zibaudcx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
 PROGSM65 = build/nettestm65.prg build/soakm65.prg build/netbenchm65.prg build/streamm65.prg
-PROGS	= $(PROGSC64) $(PROGSCX16) $(PROGSM65)
+PROGS	= $(PROGSC64) $(PROGSCX16) $(PROGSM65) build/NETZI.BIN
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
 LIBSRCS	+= src/socket_features.p8
 # every program depends on all library and demo sources, and on the
@@ -127,6 +127,16 @@ build/ETHML.BIN: $(wildcard $(MEGAIP_DIR)/src/*.asm) | build
 	@grep -q '^TCP_SOCKETS = ' $(MEGAIP_DIR)/src/eth.asm || { echo "$(MEGAIP_DIR) has no TCP_SOCKETS: mega-ip's prog8 branch"; exit 1; }
 	64tass $(MEGAIP_DIR)/src/eth.asm --nostart -q $(MEGAIP_BANK1) -o $@
 
+# NETZI.BIN: the Calypso net.bin API for the X16's serial / WiFi card with
+# ZiModem (docs/netzi.md).  Its first page ($A000-$A0FF, netzi_front.asm)
+# in front of a Prog8 library at $A100 (netzi.p8), in one 8 KB bank.
+NETZISRCS = $(wildcard netzi/*.p8)
+build/NETZI.BIN: netzi/netzi_front.asm $(NETZISRCS) | build
+	$(PCC) -srcdirs netzi -target cx16 -asmlist -o build/netzi_lib.bin netzi/netzi.p8
+	64tass --m65c02 --case-sensitive -Wall --nostart --quiet --list=build/netzi_front.list -o build/netzi_front.bin netzi/netzi_front.asm
+	@test $$(wc -c < build/netzi_front.bin) -eq 256 || { echo "netzi_front.bin is not 256 bytes"; exit 1; }
+	cat build/netzi_front.bin build/netzi_lib.bin > $@
+
 # syntax / semantic check of every program with both compilers
 # ("condition is always true/false" is left out: the feature switches in
 # socket_features.p8 and MAX_RECV are constants on purpose, so the code they
@@ -164,6 +174,13 @@ check: $(CONFIG) $(M65FEATURES)
 		echo "check $$p (mega65, p8c only)"; \
 		$(PCC) -check -srcdirs build/genm65:build/gen:demo:demo/mega65:src:src/mega65 -target mega65 demo/$$p.p8 || exit 1; \
 	done
+	@# NETZI.BIN's library (built whole: -check does not see the bank's end)
+	@echo "check netzi (cx16 library)"
+	@$(PCC) -srcdirs netzi -target cx16 -o build/netzi_check.bin netzi/netzi.p8 > build/check.log 2>&1 \
+		|| { cat build/check.log; exit 1; }
+	@$(PCCCHECK) -quiet -srcdirs netzi -target cx16 -out build/netzi-prog8c netzi/netzi.p8 > build/check.log 2>&1 \
+		|| { cat build/check.log; exit 1; }
+	@grep -h "WARN\|ERROR" build/check.log | grep -v "condition is always \(true\|false\)" || true
 	@# p8p8 only (%overlay): prog8c has no overlays
 	@for p in ovltest nettestovl nettestovl2 xmemtest xmemtestovl; do \
 		echo "check $$p (c64, p8c only)"; \

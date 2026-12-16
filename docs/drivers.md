@@ -154,16 +154,29 @@ copy built into it, not a file on the SD card, so `net.bin` always
 matches the flashed firmware).  Source of
 `net.bin`: <https://codeberg.org/smrobtzz/x16-esp-fw>.
 
-- Which file: `socket_calypso_hw.netfile`, set before `init()`.  Left
-  at 0, `init()` loads `//:net.bin` and, if that fails, `//:netzi.bin`.
-  `netzi.bin` is meant for another implementation of the same API: one
-  for the serial / WiFi card with ZiModem (not written yet).  It gets its
-  own name because a Calypso always serves its own `net.bin`, never the
-  SD card's.  So with a Calypso the first name loads; without one, the
-  second, unless a `NET.BIN` sits in the SD card's root directory.  On
-  an X16 with both cards, set `netfile` to
-  `socket_calypso_hw.netfile_zimodem` to use the ZiModem card.
-  `socket_calypso_hw.loaded_file` says which file was loaded.
+- Which file holds `net.bin`, the first that applies:
+  1. `socket_calypso_hw.netfile`, set by the program before `init()`
+     (e.g. `socket_calypso_hw.netfile_zimodem`, for a menu choice);
+  2. `NET.CFG` in the SD card's root directory: plain ASCII, its first
+     word names the file (`NETZI.BIN`), upper or lower case.  The machine
+     owner's choice for every program.  The rest of the line is kept for
+     the implementation's settings (later: a static address, a speed).
+     Made from BASIC with
+     `OPEN1,8,2,"//:NET.CFG,S,W":PRINT#1,"NETZI.BIN":CLOSE1`;
+  3. `//:net.bin`, then `//:netzi.bin`.  From this default search
+     `init()` tries the next file when one does not load or says it
+     found no device (`net_init`); a file named by the program or
+     `NET.CFG` gets no fallback.
+
+  `netzi.bin` is another implementation of the same API, for the serial /
+  WiFi card with ZiModem: [NETZI.BIN](netzi.md).  It gets its own name
+  because a Calypso always serves its own `net.bin`, never the SD
+  card's.  So with a Calypso the first name loads; without one, the
+  second, unless a `NET.BIN` sits in the SD card's root directory (a
+  copy of Calypso's on an X16 without one: Release 9.3 and later give
+  up after about 2.5 s per call, older ones wait for ever; a `NET.CFG`
+  naming `NETZI.BIN` avoids it).  `socket_calypso_hw.loaded_file` says
+  which file was loaded.
 - A `net.bin` can describe itself just below the capability bits.  This
   is our proposal, not (yet) part of the upstream API; every `net.bin`
   so far has zeros there, which means "not described":

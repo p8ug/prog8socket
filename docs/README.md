@@ -10,6 +10,7 @@ on 8-bit Commodore machines.
 | [MEGA65](mega65.md) | MEGA65 networking: the memory mega-ip takes, pitfalls, testing on the machine and in Xemu |
 | [Drivers](drivers.md) | Choosing a driver; the Ultimate (UCI), Calypso, ZiModem, WiC64 and MEGA65 (mega-ip) drivers: limits, firmware behavior, feature switches |
 | [Serial design](serial-design.md) | The serial driver design (ZiModem, later SwiftLink), and ZiModem as seen on the X16 card |
+| [NETZI.BIN](netzi.md) | The Calypso `net.bin` API on the ZiModem card: one driver (and any Calypso program) for both X16 cards |
 | [Demos and tools](demos.md) | The example programs in `demo/`, the host side test servers and the test runs |
 | [Calypso firmware](calypso.md) | What the X16's Calypso board does wrong, how the driver copes, suggested firmware fixes |
 | [Overlays](overlays.md) | p8p8 overlays in the REU (C64): what works, what does not, what they cost; the library in an overlay |
