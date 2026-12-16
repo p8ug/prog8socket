@@ -13,9 +13,11 @@ The library's files, all in `src/`:
 | `socket_zimodem.p8` | `socket` | The ZiModem driver (X16 serial / WiFi card) |
 | `socket_wic64.p8` | `socket` | The WiC64 driver (C64 user port, also VICE) |
 | `socket_megaip.p8` | `socket` | The MEGA65 driver (its Ethernet, with mega-ip; also Xemu) |
+| `socket_rp6502.p8` | `socket` | The Picocomputer 6502 driver (the RIA W's modems; p8c only) |
 | `cx16/socket_uart_platform.p8` | `socket_uart` | The X16 serial card's UART, used by the ZiModem driver |
 | `socket_features.p8` | `socket_features` | Feature switches (below) |
 | `<target>/socket_platform.p8` | `socket_platform` | Imports the target's driver; platform constants |
+| `<target>/socket_clock_platform.p8` | `socket_clock` | The clock of the timeouts (`jiffies()`): the KERNAL's, or the MEGA65's or RIA's frame counter |
 
 ## Choosing a driver
 
@@ -32,9 +34,11 @@ the Calypso when there is one and the serial card otherwise.
 | X16 | Serial / WiFi card with ZiModem | `socket_zimodem` |
 | C64 | WiC64 (user port), also emulated by VICE | `socket_wic64` |
 | MEGA65 | Its Ethernet, with mega-ip (`ETHML.BIN`), also emulated by Xemu | `socket_megaip` |
+| RP6502 | Wi-Fi of a Pi Pico 2 W as the RIA (p8c only) | `socket_rp6502` |
 
 `socket_platform` imports each target's default: `socket_uci` on the C64
-and C128, `socket_calypso` on the X16, `socket_megaip` on the MEGA65.  So a program that does `%import
+and C128, `socket_calypso` on the X16, `socket_megaip` on the MEGA65,
+`socket_rp6502` on the RP6502.  So a program that does `%import
 socket_platform` gets the default driver of the target it is compiled
 for.  To use another one:
 
@@ -518,6 +522,37 @@ each way).  A 5 minute soak on the machine: 12735 cycles, none failed
 failed (about 100 ms each).  They run with `make run-m65-nettest` on the
 machine ([demos](demos.md#running-on-a-mega65)), `make run-xemu-nettest`
 and `make run-xemu-soak` in Xemu ([demos](demos.md#running-in-xemu)).
+
+## RP6502: Picocomputer 6502 with Wi-Fi
+
+`socket_rp6502.p8`, for a Picocomputer 6502 whose RIA is a Pi Pico 2 W
+(the machine's manual: "Modem Emulation").  p8c (p8p8) only: prog8c has
+no rp6502 target.  The Wi-Fi is set up in the machine's monitor (`SET
+SSID`, `SET PASS`).
+
+- Each connection is one of the RIA's modems, the file `AT:`: up to 4
+  (`MAX_CONNECTIONS`), set to plain TCP (`\N0`), no echo, results in
+  words, no escape characters (`S2=255`), then `ATDhost:port`.  The
+  modem looks names up.  A name that is not found and a refused
+  connection both give `NO CARRIER`: a name gets `EHOSTUNREACH`, an
+  address `ECONNREFUSED`.
+- TCP only (`SOCK_DGRAM`: `EOPNOTSUPP`); no half-close, no `local_ip()`,
+  no `listen()` yet (the modem has `AT\L=port` and `ATA`).
+- `send()` and `recv()` move at most 512 bytes (one call of the RIA, its
+  stack); `send()` gives 0 when the modem takes nothing now.
+- **The peer's close.**  The modem has no call for its state, only the
+  data: when the peer closes, the firmware waits until every byte that
+  came has been read, and then the next read gives `\r\nNO
+  CARRIER\r\n` and nothing else.  So the driver reads at least 14
+  bytes at a time, one RIA call per read, and a read of exactly those 14
+  bytes is the close.  A peer that sends just those bytes, arriving
+  alone, would be taken for gone.  A `recv()` of fewer than 14 bytes
+  goes through a 64 byte buffer per connection.  After the close the
+  modem is in command mode, where bytes are commands: `send()` writes
+  only while the connection is up.
+- The timeouts count the RIA's frames (`socket_clock`), which go on only
+  with a VGA module.
+- The emulator (`rp6502-emu`) has no network: `init()` gives `ENODEV`.
 
 ## Feature switches
 

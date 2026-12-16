@@ -9,22 +9,20 @@
 ;   filelog.start("socket.txt")     a new file (deletes an old one)
 ;   filelog.line(text)              appends text (ascii) and a LF
 ;
-; Uses logical file 12 and the drive in diskio.drivenumber.  Writes ascii
-; as it gets it; convert petscii text first (socket.to_ascii).
+; Writes ascii as it gets it; convert petscii text first
+; (socket.to_ascii).  The append itself is the target's
+; (filelog_platform.p8).
 ;
 
 %import diskio
 %import strings
+%import filelog_platform
 
 filelog {
     %option ignore_unused
 
-    const ubyte LFN = 12
-    const ubyte SECONDARY = 12
-
     bool active
     str name = "?" * 20
-    str opener = "?" * 26           ; "name,s,a"
 
     ; start a new log file: false when it cannot be written (no file log)
     sub start(str filename) -> bool {
@@ -42,25 +40,8 @@ filelog {
     sub line(uword text) -> bool {
         if not active
             return false
-        void strings.copy(name, opener)
-        void strings.append(opener, ",s,a")
-        cbm.SETNAM(strings.length(opener), opener)
-        cbm.SETLFS(LFN, diskio.drivenumber, SECONDARY)
-        void cbm.OPEN()
-        if_cs {
-            cbm.CLOSE(LFN)
+        if not filelog_platform.append(name, text)
             active = false
-            return false
-        }
-        void cbm.CHKOUT(LFN)
-        uword p = text
-        while @(p) != 0 {
-            cbm.CHROUT(@(p))
-            p++
-        }
-        cbm.CHROUT($0a)
-        cbm.CLRCHN()
-        cbm.CLOSE(LFN)
-        return true
+        return active
     }
 }

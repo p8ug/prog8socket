@@ -8,7 +8,7 @@ on 8-bit Commodore machines.
 | [Getting started](getting-started.md) | Adding the library to a program, compiler flags, a first program |
 | [API reference](api.md) | Every subroutine, constant and error code |
 | [MEGA65](mega65.md) | MEGA65 networking: the memory mega-ip takes, pitfalls, testing on the machine and in Xemu |
-| [Drivers](drivers.md) | Choosing a driver; the Ultimate (UCI), Calypso, ZiModem, WiC64 and MEGA65 (mega-ip) drivers: limits, firmware behavior, feature switches |
+| [Drivers](drivers.md) | Choosing a driver; the Ultimate (UCI), Calypso, ZiModem, WiC64, MEGA65 (mega-ip) and RP6502 drivers: limits, firmware behavior, feature switches |
 | [Serial design](serial-design.md) | The serial driver design (ZiModem, later SwiftLink), and ZiModem as seen on the X16 card |
 | [NETZI.BIN](netzi.md) | The Calypso `net.bin` API on the ZiModem card: one driver (and any Calypso program) for both X16 cards |
 | [Demos and tools](demos.md) | The example programs in `demo/`, the host side test servers and the test runs |
@@ -25,3 +25,4 @@ Supported hardware:
 | Commander X16 | Serial / WiFi card with ZiModem | `socket_zimodem` | Tested on an X16 (ZiModem v4.0.2), TCP only; [chosen at compile time](drivers.md#choosing-a-driver) |
 | C64 | WiC64 (user port) | `socket_wic64` | Tested in VICE 3.10 (with two fixes to its WiC64 code), TCP only, one connection; [chosen at compile time](drivers.md#choosing-a-driver) |
 | MEGA65 | Its Ethernet, with mega-ip (`ETHML.BIN`) | `socket_megaip` | Tested on a MEGA65 and in Xemu, TCP only, three connections |
+| RP6502 | Wi-Fi of a Pi Pico 2 W as the RIA | `socket_rp6502` | Tested on the machine (p8c only), TCP only, four connections |

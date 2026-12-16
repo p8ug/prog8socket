@@ -50,6 +50,8 @@ PCCARGSC64WIC=-srcdirs build/gen:demo:demo/c64wic:demo/c64:src:src/c64 -asmlist 
 # the MEGA65: its Ethernet with mega-ip (ETHML.BIN, built for bank 1, ML only).  build/genm65 holds a
 # socket_features.p8 with the static address of M65_ADDRESS
 PCCARGSM65=-srcdirs build/genm65:build/gen:demo:demo/mega65:src:src/mega65 -asmlist -target mega65
+# the Picocomputer 6502 (RP6502) with Wi-Fi: the RIA W's modems (p8c only)
+PCCARGSRP=-srcdirs build/gen:demo:demo/rp6502:src:src/rp6502 -asmlist -target rp6502
 
 # mega-ip's sources (github.com/mega65-c65/mega-ip, with the bank settings
 # and ML_ONLY switch of its local branch prog8), for ETHML.BIN
@@ -69,7 +71,8 @@ CONFIG	= build/gen/nettest_config.p8
 PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg build/nettestc64wic.prg build/soakc64wic.prg
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/zibaudcx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
 PROGSM65 = build/nettestm65.prg build/soakm65.prg build/netbenchm65.prg build/streamm65.prg
-PROGS	= $(PROGSC64) $(PROGSCX16) $(PROGSM65) build/NETZI.BIN
+PROGSRP = build/nettestrp.rp6502 build/mainrp.rp6502
+PROGS	= $(PROGSC64) $(PROGSCX16) $(PROGSM65) $(PROGSRP) build/NETZI.BIN
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
 LIBSRCS	+= src/socket_features.p8
 # every program depends on all library and demo sources, and on the
@@ -78,8 +81,9 @@ COMMONSRCS = $(wildcard src/*.p8 demo/*.p8)
 SRCSC64	= $(COMMONSRCS) $(wildcard src/c64/*.p8 demo/c64/*.p8) $(CONFIG)
 SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
 SRCSM65 = $(COMMONSRCS) $(wildcard src/mega65/*.p8 demo/mega65/*.p8) $(CONFIG) $(M65FEATURES)
+SRCSRP  = $(COMMONSRCS) $(wildcard src/rp6502/*.p8 demo/rp6502/*.p8) $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -106,6 +110,9 @@ build/%c64wic.prg: demo/%.p8 $(SRCSC64) $(wildcard demo/c64wic/*.p8) | build
 
 build/%m65.prg: demo/%.p8 $(SRCSM65) | build
 	$(PCC) $(PCCARGSM65) -o $@ $<
+
+build/%rp.rp6502: demo/%.p8 $(SRCSRP) | build
+	$(PCC) $(PCCARGSRP) -o $@ $<
 
 # socket_features.p8 with MEGAIP_ADDRESS, _GATEWAY and _DNS_SERVER from
 # M65_ADDRESS, M65_GATEWAY and M65_DNS (dotted); rewritten only when they change
@@ -174,6 +181,11 @@ check: $(CONFIG) $(M65FEATURES)
 		echo "check $$p (mega65, p8c only)"; \
 		$(PCC) -check -srcdirs build/genm65:build/gen:demo:demo/mega65:src:src/mega65 -target mega65 demo/$$p.p8 || exit 1; \
 	done
+	@# the RP6502 (p8c only: prog8c has no rp6502 target)
+	@for p in nettest main; do \
+		echo "check $$p (rp6502, p8c only)"; \
+		$(PCC) -check -srcdirs build/gen:demo:demo/rp6502:src:src/rp6502 -target rp6502 demo/$$p.p8 || exit 1; \
+	done
 	@# NETZI.BIN's library (built whole: -check does not see the bank's end)
 	@echo "check netzi (cx16 library)"
 	@$(PCC) -srcdirs netzi -target cx16 -o build/netzi_check.bin netzi/netzi.p8 > build/check.log 2>&1 \
@@ -211,6 +223,11 @@ run-xemu-nettest: build/nettestm65.prg build/ETHML.BIN
 run-xemu-soak: build/soakm65.prg build/ETHML.BIN
 	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
 		tools/xemu_nettest.sh build/soakm65.prg --soak-minutes $(SOAK_MINUTES)
+
+# the socket tests on a Picocomputer 6502 with Wi-Fi (tools/rp6502_nettest.sh;
+# RP6502_HOST, RP6502_KEY: its telnet console; RP6502_PY: the SDK's rp6502.py)
+run-rp6502-nettest: build/nettestrp.rp6502
+	PORT=$(PORT) tools/rp6502_nettest.sh build/nettestrp.rp6502
 
 # the socket tests on a MEGA65 over Ethernet (tools/m65_nettest.sh, with
 # etherload; ETHML.BIN on its SD card; SHIFT + POUND before each run)

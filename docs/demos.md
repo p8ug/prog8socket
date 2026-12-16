@@ -95,6 +95,24 @@ ETHERLOAD=/path/to/etherload make run-m65-soak SOAK_MINUTES=5
 shows it) in place of looking for it.  Each run ends at `READY.` and the
 MEGA65 no longer listens: SHIFT + £ again before the next one.
 
+## Running on a Picocomputer 6502
+
+`make run-rp6502-nettest` builds `build/nettestrp.rp6502` (p8c only),
+starts `tools/nettestd.py`, and sends the ROM over the machine's telnet
+console with the SDK's `tools/rp6502.py` (upload, then `LOAD`), through
+`tools/rp6502_nettest.sh`:
+
+```
+RP6502_HOST=<address> RP6502_KEY=<passkey> RP6502_PY=<sdk>/tools/rp6502.py make run-rp6502-nettest
+```
+
+The machine needs Wi-Fi (`SET SSID`, `SET PASS`) and the telnet console
+(`SET PORT 23`, `SET KEY <passkey>`), both set in its monitor.  After
+`LOAD`, `rp6502.py` says "console did not respond" (it waits for the
+monitor's prompt, which does not come while the ROM runs); the script
+goes by "Loading ROM" instead.  The results also go to `socket.txt` on
+the USB drive.
+
 ## Running in Xemu
 
 `build/nettestm65.prg` is nettest for the MEGA65.  Xemu's `xmega65`

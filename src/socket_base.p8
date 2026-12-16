@@ -74,6 +74,7 @@
 
 %import strings
 %import conv
+%import socket_clock_platform
 
 socket {
     %option merge, ignore_unused
@@ -130,21 +131,10 @@ socket {
     ; jiffies the waiting helpers wait without progress
     uword timeout = 5 * 60
 
-    ; The clock of the timeouts, in jiffies (1/60 s): the KERNAL's jiffy
-    ; clock.  The MEGA65's KERNAL has none (RDTIM reads the time of day):
-    ; there it counts the picture's frames (50 a second in PAL), from the
-    ; VIC-IV's 8-bit count, so it must be read at least every 255 frames.
-    uword jiffy_count
-    ubyte jiffy_frame
-
+    ; The clock of the timeouts, in jiffies: the target's own
+    ; (socket_clock_platform.p8 in its directory)
     sub jiffies() -> uword {
-        if sys.target == 65 {
-            ubyte frame = @($d7fa)
-            jiffy_count += frame - jiffy_frame
-            jiffy_frame = frame
-            return jiffy_count
-        }
-        return cbm.RDTIM16()
+        return socket_clock.jiffies()
     }
 
     ; ------------------------------------------------------------------
@@ -351,7 +341,10 @@ socket {
 
     ; Network protocols are ASCII.  These convert between ASCII and PETSCII
     ; (lowercase character set): letters swap case ranges, LF <-> CR.
+    ; (on the RP6502, whose text is ascii already, these change nothing)
     sub pet2ascii(ubyte c) -> ubyte {
+        if sys.target == 5
+            return c
         if c >= $41 and c <= $5a
             return c + $20          ; a-z
         if c >= $c1 and c <= $da
@@ -367,6 +360,8 @@ socket {
     }
 
     sub ascii2pet(ubyte c) -> ubyte {
+        if sys.target == 5
+            return c
         if c >= $61 and c <= $7a
             return c - $20          ; a-z
         if c >= $41 and c <= $5a
