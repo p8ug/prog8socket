@@ -71,7 +71,7 @@ CONFIG	= build/gen/nettest_config.p8
 PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg build/nettestc64wic.prg build/soakc64wic.prg
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/zibaudcx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
 PROGSM65 = build/nettestm65.prg build/soakm65.prg build/netbenchm65.prg build/streamm65.prg
-PROGSRP = build/nettestrp.rp6502 build/mainrp.rp6502
+PROGSRP = build/nettestrp.rp6502 build/mainrp.rp6502 build/soakrp.rp6502 build/netbenchrp.rp6502
 PROGS	= $(PROGSC64) $(PROGSCX16) $(PROGSM65) $(PROGSRP) build/NETZI.BIN
 LIBSRCS	= src/socket_base.p8 src/socket_loader.p8
 LIBSRCS	+= src/socket_features.p8
@@ -83,7 +83,7 @@ SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
 SRCSM65 = $(COMMONSRCS) $(wildcard src/mega65/*.p8 demo/mega65/*.p8) $(CONFIG) $(M65FEATURES)
 SRCSRP  = $(COMMONSRCS) $(wildcard src/rp6502/*.p8 demo/rp6502/*.p8) $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-rp6502-soak run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -182,7 +182,7 @@ check: $(CONFIG) $(M65FEATURES)
 		$(PCC) -check -srcdirs build/genm65:build/gen:demo:demo/mega65:src:src/mega65 -target mega65 demo/$$p.p8 || exit 1; \
 	done
 	@# the RP6502 (p8c only: prog8c has no rp6502 target)
-	@for p in nettest main; do \
+	@for p in nettest main soak netbench; do \
 		echo "check $$p (rp6502, p8c only)"; \
 		$(PCC) -check -srcdirs build/gen:demo:demo/rp6502:src:src/rp6502 -target rp6502 demo/$$p.p8 || exit 1; \
 	done
@@ -228,6 +228,10 @@ run-xemu-soak: build/soakm65.prg build/ETHML.BIN
 # RP6502_HOST, RP6502_KEY: its telnet console; RP6502_PY: the SDK's rp6502.py)
 run-rp6502-nettest: build/nettestrp.rp6502
 	PORT=$(PORT) tools/rp6502_nettest.sh build/nettestrp.rp6502
+
+run-rp6502-soak: build/soakrp.rp6502
+	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
+		tools/rp6502_nettest.sh build/soakrp.rp6502 --soak-minutes $(SOAK_MINUTES)
 
 # the socket tests on a MEGA65 over Ethernet (tools/m65_nettest.sh, with
 # etherload; ETHML.BIN on its SD card; SHIFT + POUND before each run)

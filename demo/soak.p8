@@ -20,7 +20,8 @@
 ; (with a driver that has one connection, the WiC64: on a connection of
 ; its own each time, between cycles).
 ; The server says how long to run (nettestd.py --soak-minutes, default 30).
-; It stops after that, after 20 failed cycles in a row, on RUN/STOP or when
+; It stops after that, after 20 failed cycles in a row, on the stop key
+; (stopkey_platform.p8: RUN/STOP, Escape on the RP6502) or when
 ; the log connection fails, and sends DONE <ok> <fail>:
 ;
 ;   TIMEOUT=2000 tools/c64u_nettest.sh build/soakc64.prg   (with --soak-minutes)
@@ -32,6 +33,7 @@
 %import strings
 %import socket_platform
 %import nettest_config
+%import stopkey_platform
 
 main {
     const uword ECHO_SIZE   = 200
@@ -128,7 +130,7 @@ main {
                 break
             if elapsed >= (minutes as long) * 60 * 60
                 break
-            if cbm.STOP2()
+            if stopkey.pressed()
                 break
         }
         if log_ok and since_report != 0

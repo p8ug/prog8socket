@@ -11,6 +11,7 @@
 ;   screen copy    full size recv() into a buffer, then copied to the
 ;                  screen, wrapping at 1000 bytes
 ;
+; (On the RP6502, which has no screen memory, a buffer of 1000 bytes.)
 ; "frames" are whole screens of 1000 bytes.  Results go to the screen at the
 ; end and to the server as RESULT lines, then DONE, so tools/c64u_nettest.sh
 ; can run it like nettest:
@@ -28,7 +29,10 @@
 
 main {
     const long TOTAL = 1024 * 1024
-    const uword SCREEN = $0400
+    ; the screen's memory; the RP6502 has none in its address space (its
+    ; text is the RIA's): a buffer of the program's own there
+    ; (set in start(): p8c crashes on memory() in an if-expression here)
+    uword SCREEN = $0400
     const uword SCREEN_SIZE = 1000
 
     const ubyte MODE_DISCARD = 0
@@ -47,6 +51,8 @@ main {
     ubyte failed
 
     sub start() {
+        if sys.target == 5
+            SCREEN = memory("netbench_screen", SCREEN_SIZE, 0)
         txt.lowercase()
         if not socket.init() {
             txt.print("no network\n")
@@ -91,7 +97,7 @@ main {
         uword frames = 0
         uword fill = 0                  ; bytes of the current screen written
         bool ok = true
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         repeat {
             uword n
             when mode {
@@ -142,7 +148,7 @@ main {
                 }
             }
         }
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         void socket.close(fd)
         if jiffies == 0
             jiffies = 1
@@ -202,12 +208,12 @@ main {
         ubyte fd = open_cmd(iso:"SOURCE 131072")
         if fd == socket.INVALID_SOCKET
             return
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         repeat {
             uword n = socket.recv(fd, rxbuf, socket.MAX_RECV)
             if n == 0 or (n == socket.SOCKET_ERROR and socket.errno != socket.EWOULDBLOCK)
                 break
-            if cbm.RDTIM16() - t0 > 60 * 60
+            if socket.jiffies() - t0 > 60 * 60
                 break
         }
         void socket.close(fd)

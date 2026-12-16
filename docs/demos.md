@@ -4,20 +4,23 @@
 
 | Program | Targets | What it does |
 |---------|---------|--------------|
-| `main.p8` | C64, X16 | Minimal example: connect to the echo service, send a line, print the echo |
+| `main.p8` | C64, X16, MEGA65, RP6502 | Minimal example: connect to the echo service, send a line, print the echo |
 | `ntp.p8` | C64, X16 | Set the clock from an internet time server (SNTP over UDP) |
-| `nettest.p8` | C64, X16 | The library's test suite, against `tools/nettestd.py` |
-| `netbench.p8` | C64, X16 | TCP receive throughput |
-| `soak.p8` | C64, X16 | Opens, uses and closes connections for a long time, to find leaks |
-| `stream.p8` | C64 | Shows a text or bitmap video stream with sound from `tools/streamd.py` |
+| `nettest.p8` | C64, X16, MEGA65, RP6502 | The library's test suite, against `tools/nettestd.py` |
+| `netbench.p8` | C64, X16, MEGA65, RP6502 | TCP receive throughput |
+| `soak.p8` | C64, X16, MEGA65, RP6502 | Opens, uses and closes connections for a long time, to find leaks; stops on the stop key (`stopkey_platform.p8`: RUN/STOP, Escape on the RP6502) |
+| `stream.p8` | C64, MEGA65 (the VIC and CIA) | Shows a text or bitmap video stream with sound from `tools/streamd.py` |
 | `ovltest.p8` | C64 (p8p8) | What works in p8p8's overlays (REU) and what they cost, see [overlays](overlays.md) |
 | `nettestovl.p8`, `nettestovl2.p8` | C64 (p8p8) | The test suite with the socket library in overlays |
 | `xmemtest.p8`, `xmemtestovl.p8` | C64 (p8p8) | A 256 KB download into an `xstream` in the REU (p8p8's `xmem`), read back and checked; the second with its code in an overlay. See [REU requirements](reu-requirements.md) |
 | `bigread.p8` | C64 | Reads of more than one UCI reply block (up to 1472 bytes): what the firmware does, and 892 against 1472 byte reads timed |
 | `nk.p8` | C64, X16 | Sends a project's source files (listed in `file.nk`) to a network compile server and asks it to compile them |
 
-`demo/c64`, `demo/c128` and `demo/cx16` hold the demos' own platform
-files (`clock_platform.p8` for ntp, `nk_platform.p8`).  The programs that
+`demo/c64`, `demo/c128`, `demo/cx16`, `demo/mega65` and `demo/rp6502`
+hold the demos' own platform files (`clock_platform.p8` for ntp,
+`nk_platform.p8`, `filelog_platform.p8` for nettest's file log,
+`stopkey_platform.p8` for soak).  The demos time with `socket.jiffies()`,
+which every target has.  The programs that
 talk to the test server get its address from `nettest_config.p8`: `make`
 writes `build/gen/nettest_config.p8` with this machine's address
 (`SERVER=a.b.c.d` and `PORT=n` change it).  `SERVER_NAME=host.domain`,
@@ -111,7 +114,8 @@ The machine needs Wi-Fi (`SET SSID`, `SET PASS`) and the telnet console
 `LOAD`, `rp6502.py` says "console did not respond" (it waits for the
 monitor's prompt, which does not come while the ROM runs); the script
 goes by "Loading ROM" instead.  The results also go to `socket.txt` on
-the USB drive.
+the USB drive.  `make run-rp6502-soak SOAK_MINUTES=5` runs the soak the
+same way.
 
 ## Running in Xemu
 

@@ -129,7 +129,7 @@ main {
     ubyte saved_d016
 
     sub start() {
-        start_jiffies = cbm.RDTIM16()
+        start_jiffies = socket.jiffies()
         ; BASIC ROM out (the audio ring buffer reaches into $a000-$bfff),
         ; the KERNAL stays
         saved_01 = @($01)
@@ -268,7 +268,7 @@ main {
         sys.memset(SCREEN_B, CELLS, $20)
         show(SCREEN_A, 0)
         uword back = SCREEN_B
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         repeat {
             uword colors
             ubyte flags
@@ -309,7 +309,7 @@ main {
             void socket.send(fd, &credit, 1)    ; ready for the next frame
             if flags & FLAG_WARMUP != 0 {
                 ; statistics start after the warm-up frames
-                t0 = cbm.RDTIM16()
+                t0 = socket.jiffies()
                 reads = 0
                 empty = 0
                 underruns = 0
@@ -329,7 +329,7 @@ main {
             if flags & FLAG_WARMUP == 0
                 frames++
         }
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         stop_audio()
         restore_display()
         return jiffies
@@ -364,7 +364,7 @@ main {
         if multi
             first += CELLS                  ; and the colors
         bool back_b = true
-        uword t0 = cbm.RDTIM16()
+        uword t0 = socket.jiffies()
         repeat {
             uword screen = BM_SCREEN_A
             uword bitmap = BM_BITMAP_A
@@ -390,7 +390,7 @@ main {
                 break
             void socket.send(fd, &credit, 1)    ; ready for the next frame
             if flags & FLAG_WARMUP != 0 {
-                t0 = cbm.RDTIM16()
+                t0 = socket.jiffies()
                 reads = 0
                 empty = 0
                 underruns = 0
@@ -406,7 +406,7 @@ main {
             if flags & FLAG_WARMUP == 0
                 frames++
         }
-        uword jiffies = cbm.RDTIM16() - t0
+        uword jiffies = socket.jiffies() - t0
         stop_audio()
         c64.SCROLY = saved_d011
         c64.SCROLX = saved_d016
@@ -556,7 +556,7 @@ _empty      inc  p8v_underruns
     sub fast_cpu() -> bool {
         repeat {
             ; 128000 cycles: ~7.5 jiffies at 1 MHz, 1 or less from 8 MHz
-            uword t = cbm.RDTIM16()
+            uword t = socket.jiffies()
             repeat 100 {
                 %asm {{
                     ldx  #0
@@ -564,9 +564,9 @@ _empty      inc  p8v_underruns
                     bne  -
                 }}
             }
-            if cbm.RDTIM16() - t <= 3
+            if socket.jiffies() - t <= 3
                 return true
-            if cbm.RDTIM16() - start_jiffies >= 180
+            if socket.jiffies() - start_jiffies >= 180
                 return false
         }
     }
