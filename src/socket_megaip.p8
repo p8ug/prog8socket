@@ -4,24 +4,28 @@
 ; for BASIC 65 (public domain), loaded as a binary from the SD card.
 ;
 ; mega-ip specifics:
-;   - ETHML.BIN, mega-ip built for bank 1 without what only BASIC uses
-;     (make build/ETHML.BIN; the stock ETH.BIN for BASIC runs from bank 4
-;     and is refused), is loaded from the SD card's current directory to
-;     $12000 by init(), unless it is not there and mega-ip is in memory
-;     already (etherload -b 12000 ETHML.BIN).
-;     Its code and buffers take $12000-$19fff, in BASIC's variable space
-;     (a compiled program has none): keep other data out of it.  Banks 4
-;     and 5 stay the program's (mega65_fb, mega65_tiles)
+;   - ETHML.BIN, mega-ip built for bank 1 without what only BASIC uses,
+;     with three TCP sockets (make build/ETHML.BIN; the stock ETH.BIN for
+;     BASIC runs from bank 4 and is refused), is loaded from the SD card's
+;     current directory to $12000 by init(), unless it is not there and
+;     mega-ip is in memory already (etherload -b 12000 ETHML.BIN).
+;     Its code and buffers take $12000-$19fff and $1b000-$1efff, in BASIC's
+;     variable space (a compiled program has none): keep other data out of
+;     them ($1a000-$1afff between is mega65_fb's).  Banks 4 and 5 stay the
+;     program's (mega65_fb, mega65_tiles)
 ;   - it runs with CPU $2000-$7fff mapped to $12000, where the program
 ;     itself is: a stub in $1e00-$1eff (free memory of the KERNAL's) maps
 ;     it in, calls it and maps the program back (the MAP that p8p8's start
 ;     set: nothing in the lower half, the KERNAL at $e000)
-;   - one TCP connection, so MAX_CONNECTIONS is 1.  No UDP.  After the
-;     peer's FIN send() goes on (half-close: mega-ip's CLOSE_WAIT).  listen()
-;     (MEGAIP_LISTEN) arms mega-ip's listener whenever that connection is
-;     free; accept() gives the one it takes a socket of its own, and the
-;     listener is armed again once that connection, or one connect() made
-;     meanwhile, is closed
+;   - three TCP connections (MAX_CONNECTIONS): mega-ip's sockets, each with
+;     its own rings, selected before each call (MIP_SELECT).  No UDP.
+;     After the peer's FIN send() goes on (half-close: mega-ip's
+;     CLOSE_WAIT).  listen() (MEGAIP_LISTEN, one listening socket) arms
+;     mega-ip's listener in a free socket of its; accept() gives the
+;     connection it takes a socket of its own and arms another free one.
+;     With all three in use the listener waits for one to close, and a
+;     connect() with none free takes the listener's (it listens again
+;     once a socket is free)
 ;   - DHCP in init(), or a static address (socket_features.MEGAIP_*);
 ;     host names by DNS (MEGAIP_DNS, MEGAIP_DNS_SERVER)
 ;   - mega-ip counts its ARP timeout in polls, not in time: connect()
@@ -34,8 +38,9 @@
 ;   - nothing runs in the background: recv(), send() and the waits call
 ;     the stack's poll, which handles what arrived and sends what is
 ;     queued.  Its timers count raster lines
-;   - received data waits in mega-ip's 4 KB ring ($18000); send() queues
-;     into its 2 KB send ring (a byte at a time, refused when it is full)
+;   - received data waits in the socket's 4 KB ring in mega-ip; send()
+;     queues into its 2 KB send ring (a byte at a time, refused when it is
+;     full)
 ;
 
 %import socket_base
@@ -47,7 +52,8 @@ socket {
 
     str driver_name = "megaip"
 
-    const ubyte MAX_CONNECTIONS = 1
+    ; mega-ip's sockets (TCP_SOCKETS of ETHML.BIN)
+    const ubyte MAX_CONNECTIONS = 3
     ; what one send() queues at most (the send ring holds 2 KB)
     const uword MAX_SEND = 1024
     const uword MAX_RECV = 1024
@@ -91,6 +97,8 @@ socket {
     const uword MIP_EXEC_BANK = $7609
     const uword MIP_DNS_START = $760f
     const uword MIP_RECV_BLOCK = $7621
+    const uword MIP_SELECT = $760c
+    const uword MIP_EVENTS = $7612
 
     ; connect poll bits
     const ubyte CONN_CONNECTED = %00000001
@@ -131,11 +139,15 @@ socket {
     ; past 65535 to 0)
     uword mip_port
 
-    ubyte mip_fd = $ff                          ; the socket that has the connection
-    ubyte mip_lfd = $ff                         ; the listening socket
-    bool mip_closed                             ; the peer closed (FIN, or the stack says closed)
-    bool mip_reset                              ; RST, or sends that were never acknowledged
-    bool mip_down                               ; no connection left at all (not only the peer's FIN)
+    ; by mega-ip's socket
+    ubyte[MAX_CONNECTIONS] mip_slot_fd          ; the fd that has its connection, $ff: none
+    uword[MAX_CONNECTIONS] mip_slot_port        ; its local port
+    bool[MAX_CONNECTIONS] mip_closed            ; the peer closed (FIN, or the stack says closed)
+    bool[MAX_CONNECTIONS] mip_reset             ; RST, or sends that were never acknowledged
+    bool[MAX_CONNECTIONS] mip_down              ; no connection left at all (not only the peer's FIN)
+    ubyte mip_sel                               ; the socket mega-ip's calls act on
+    ubyte mip_lslot = $ff                       ; the socket the listener is armed in
+    ubyte mip_lfd = $ff                         ; the listening fd
     ubyte mip_ret_x                             ; X, Y and Z of the last call
     ubyte mip_ret_y
     ubyte mip_ret_z
@@ -154,8 +166,10 @@ socket {
     ; ------------------------------------------------------------------
 
     sub init() -> bool {
-        mip_fd = $ff
+        sys.memset(&mip_slot_fd, MAX_CONNECTIONS, $ff)
+        mip_lslot = $ff
         mip_lfd = $ff
+        mip_sel = 0
         copy_stub()
         ; from the SD card, or already in memory (etherload -b 12000 ETHML.BIN)
         info_buffer[0] = 0
@@ -187,6 +201,13 @@ socket {
             @($d6ee) = random()
         }
         void mipcall(MIP_INIT, 0, 0, 0, 0)
+        ; a build with fewer sockets (or none of this select) says fewer
+        void mipcall(MIP_SELECT, 0, 0, 0, 0)
+        if mip_ret_x < MAX_CONNECTIONS {
+            void strings.copy(iso:"ethml.bin has too few sockets", info_buffer)
+            errno = ENODEV
+            return false
+        }
         void mipcall(MIP_SET_XLATE, 0, 0, 0, 0)    ; bytes as they are
         ; mega-ip's local ports count up from 49153 on every load: a program
         ; run again would use the ones of its last run, which the server may
@@ -249,6 +270,7 @@ socket {
 
     sub driver_status() -> uword {
         ubyte st = mipcall(MIP_STATUS_POLL, 0, 0, 0, 0)
+        note_status(mip_sel, st)
         status_buffer[0] = 0
         void strings.copy(iso:"poll ", status_buffer)
         void strings.append(status_buffer, conv.str_ub(st))
@@ -317,19 +339,22 @@ socket {
             errno = EOPNOTSUPP
             return false
         }
-        if mip_fd != $ff {
-            errno = EMFILE
-            return false
+        ubyte s = free_slot()
+        if s == $ff {
+            ; none free: the listener's, which listens again once one is
+            if not socket_features.MEGAIP_LISTEN or mip_lslot == $ff {
+                errno = EMFILE
+                return false
+            }
+            s = mip_lslot
+            stop_listen()
         }
-        if socket_features.MEGAIP_LISTEN and mip_lfd != $ff
-            void mipcall(MIP_LISTEN_STOP, 0, 0, 0, 0)
-        if connect_to(fd, host, port)
-            return true
+        bool ok = connect_to(fd, s, host, port)
         arm_listen()
-        return false
+        return ok
     }
 
-    sub connect_to(ubyte fd, uword host, uword port) -> bool {
+    sub connect_to(ubyte fd, ubyte s, uword host, uword port) -> bool {
         ubyte[4] ip
         if not parse_ip(host, &ip) {
             if socket_features.MEGAIP_DNS {
@@ -340,15 +365,20 @@ socket {
                 return false
             }
         }
+        select(s)
         void mipcall(MIP_SET_REMOTE_IP, ip[0], ip[1], ip[2], ip[3])
         void mipcall(MIP_SET_REMOTE_PORT, msb(port), lsb(port), 0, 0)
-        mip_closed = false
-        mip_reset = false
-        mip_down = false
-        ; the next local port, 49152-65535; mega-ip's connect start adds 1
-        mip_port++
-        if mip_port < $c000
-            mip_port = $c000
+        clear_flags(s)
+        ; the next local port, 49152-65535, but not one of another open
+        ; connection (after 16384 connects the count comes round to a
+        ; connection kept open all along); mega-ip's connect start adds 1
+        repeat {
+            mip_port++
+            if mip_port < $c000
+                mip_port = $c000
+            if not port_in_use(mip_port)
+                break
+        }
         void mipcall(MIP_SET_LOCAL_PORT, msb(mip_port - 1), lsb(mip_port - 1), 0, 0)
         ubyte st = mipcall(MIP_CONNECT_START, 0, 0, 0, 0)
         uword t0 = jiffies()
@@ -367,8 +397,9 @@ socket {
             st = mipcall(MIP_CONNECT_POLL, 0, 0, 0, 0)
         }
         if st & CONN_CONNECTED != 0 {
-            mip_fd = fd
-            sock_handle[fd] = 0
+            mip_slot_fd[s] = fd
+            mip_slot_port[s] = mip_port
+            sock_handle[fd] = s
             sock_state[fd] = STATE_CONNECTED
             errno = EOK
             return true
@@ -400,7 +431,7 @@ socket {
             ; one poll a frame: the query waits for ARP first, which mega-ip
             ; counts in polls (see connect())
             mega65.wait_frame()
-            void mipcall(MIP_STATUS_POLL, 0, 0, 0, 0)
+            poll()
             when mipcall(MIP_DNS_STATE, 0, 0, 0, 0) {
                 DNS_DONE -> {
                     ip4[0] = mipcall(MIP_DNS_RESULT, 0, 0, 0, 0)
@@ -421,27 +452,85 @@ socket {
         }
     }
 
-    ; run the stack once: what arrived, timers, what is queued
-    sub poll() {
-        mip_polls++
-        note_status(mipcall(MIP_STATUS_POLL, 0, 0, 0, 0))
+    ; mega-ip's calls act on its socket s from here on
+    sub select(ubyte s) {
+        if s != mip_sel {
+            void mipcall(MIP_SELECT, s, 0, 0, 0)
+            mip_sel = s
+        }
     }
 
-    ; what mega-ip's status poll returned: the connection closed or reset
-    sub note_status(ubyte st) {
+    ; a socket of mega-ip's with no connection and no listener, or $ff
+    sub free_slot() -> ubyte {
+        ubyte s
+        for s in 0 to MAX_CONNECTIONS - 1 {
+            if mip_slot_fd[s] == $ff and s != mip_lslot
+                return s
+        }
+        return $ff
+    }
+
+    ; a connection that is open has local port p
+    sub port_in_use(uword p) -> bool {
+        ubyte s
+        for s in 0 to MAX_CONNECTIONS - 1 {
+            if mip_slot_fd[s] != $ff and mip_slot_port[s] == p
+                return true
+        }
+        return false
+    }
+
+    sub clear_flags(ubyte s) {
+        mip_closed[s] = false
+        mip_reset[s] = false
+        mip_down[s] = false
+    }
+
+    ; the fd's socket of mega-ip's, or $ff when it has no connection
+    sub slot_of(ubyte fd) -> ubyte {
+        ubyte s = sock_handle[fd]
+        if s < MAX_CONNECTIONS and mip_slot_fd[s] == fd
+            return s
+        return $ff
+    }
+
+    ; Run the stack once: what arrived, every socket's timers, what is
+    ; queued.  Then the events of the other connections that have some
+    ; (or are closed): the poll says which, a bit each in X.  Not with the
+    ; listener's socket selected: accept() reads its events (what came
+    ; with the handshake).
+    sub poll() {
+        mip_polls++
+        if mip_sel == mip_lslot
+            select((mip_lslot + 1) % MAX_CONNECTIONS)
+        ubyte first = mip_sel
+        note_status(first, mipcall(MIP_STATUS_POLL, 0, 0, 0, 0))
+        ubyte pending = mip_ret_x
+        ubyte s
+        for s in 0 to MAX_CONNECTIONS - 1 {
+            if pending & 1 != 0 and s != first and mip_slot_fd[s] != $ff {
+                select(s)
+                note_status(s, mipcall(MIP_EVENTS, 0, 0, 0, 0))
+            }
+            pending >>= 1
+        }
+    }
+
+    ; what mega-ip's status poll returned for socket s: closed or reset
+    sub note_status(ubyte s, ubyte st) {
         if st == 0
             return
         mip_events++
         if st == 1 or st & (EV_PEER_FIN | EV_LOCAL_CLOSE | EV_TIMEWAIT_DONE) != 0
-            mip_closed = true
+            mip_closed[s] = true
         ; the peer's FIN alone leaves the connection open for sending
         ; (CLOSE_WAIT): half-close
         if st == 1 or st & (EV_LOCAL_CLOSE | EV_TIMEWAIT_DONE) != 0
-            mip_down = true
+            mip_down[s] = true
         if st & (EV_RST | EV_TX_TIMEOUT | EV_CONNECT_FAIL) != 0 {
-            mip_closed = true
-            mip_reset = true
-            mip_down = true
+            mip_closed[s] = true
+            mip_reset[s] = true
+            mip_down[s] = true
         }
     }
 
@@ -450,21 +539,23 @@ socket {
         if not valid_fd(fd)
             return SOCKET_ERROR
         ; after the peer's FIN (STATE_EOF) sending goes on: half-close
-        if (sock_state[fd] != STATE_CONNECTED and sock_state[fd] != STATE_EOF) or fd != mip_fd {
+        ubyte s = slot_of(fd)
+        if (sock_state[fd] != STATE_CONNECTED and sock_state[fd] != STATE_EOF) or s == $ff {
             errno = ENOTCONN
             return SOCKET_ERROR
         }
         poll()
-        if mip_reset {
+        if mip_reset[s] {
             errno = ECONNRESET
             return SOCKET_ERROR
         }
-        if mip_down {
+        if mip_down[s] {
             errno = ENOTCONN
             return SOCKET_ERROR
         }
         if size > MAX_SEND
             size = MAX_SEND
+        select(s)
         uword done = send_buf(buf, size)
         if done < size
             mip_full++
@@ -482,7 +573,8 @@ socket {
             errno = EOK
             return 0
         }
-        if sock_state[fd] != STATE_CONNECTED or fd != mip_fd {
+        ubyte s = slot_of(fd)
+        if sock_state[fd] != STATE_CONNECTED or s == $ff {
             errno = ENOTCONN
             return SOCKET_ERROR
         }
@@ -491,6 +583,7 @@ socket {
             return SOCKET_ERROR
         }
         poll()
+        select(s)
         uword done = 0
         while done < size {
             ubyte chunk = 255
@@ -505,11 +598,11 @@ socket {
             errno = EOK
             return done
         }
-        if mip_reset {
+        if mip_reset[s] {
             errno = ECONNRESET
             return SOCKET_ERROR
         }
-        if mip_closed {
+        if mip_closed[s] {
             sock_state[fd] = STATE_EOF
             errno = EOK
             return 0
@@ -523,9 +616,11 @@ socket {
     sub close(ubyte fd) -> bool {
         if not valid_fd(fd)
             return false
-        if fd == mip_fd {
-            mip_fd = $ff
-            if not mip_reset {
+        ubyte s = slot_of(fd)
+        if s != $ff {
+            mip_slot_fd[s] = $ff
+            select(s)
+            if not mip_reset[s] {
                 void mipcall(MIP_DISCONNECT, 0, 0, 0, 0)
                 uword t0 = jiffies()
                 repeat {
@@ -537,24 +632,20 @@ socket {
                 }
             }
             void mipcall(MIP_FORCE_CLOSE, 0, 0, 0, 0)
-            mip_closed = false
-            mip_reset = false
-            mip_down = false
-            arm_listen()
+            clear_flags(s)
         }
         if socket_features.MEGAIP_LISTEN and fd == mip_lfd {
             mip_lfd = $ff
-            if mip_fd == $ff
-                void mipcall(MIP_LISTEN_STOP, 0, 0, 0, 0)
+            stop_listen()
         }
         free_fd(fd)
+        arm_listen()
         errno = EOK
         return true
     }
 
-    ; Listen on a TCP port (MEGAIP_LISTEN): one listening socket, and
-    ; while mega-ip's one connection is in use (by connect() or a socket
-    ; from accept()) nothing is taken in
+    ; Listen on a TCP port (MEGAIP_LISTEN): one listening socket, armed in
+    ; a free socket of mega-ip's (when there is one; else once one is free)
     sub listen(ubyte fd, uword port) -> bool {
         if not valid_fd(fd)
             return false
@@ -578,15 +669,29 @@ socket {
         return true
     }
 
-    ; the listener on, when there is a listening socket and the
-    ; connection is free
+    ; the listener on in a free socket, when there is a listening fd and
+    ; it has none yet
     sub arm_listen() {
-        if not socket_features.MEGAIP_LISTEN or mip_lfd == $ff or mip_fd != $ff
+        if not socket_features.MEGAIP_LISTEN or mip_lfd == $ff or mip_lslot != $ff
             return
-        mip_closed = false
-        mip_reset = false
-        mip_down = false
+        ubyte s = free_slot()
+        if s == $ff
+            return
+        select(s)
+        clear_flags(s)
         void mipcall(MIP_LISTEN_START, msb(sock_port[mip_lfd]), lsb(sock_port[mip_lfd]), 0, 0)
+        mip_lslot = s
+    }
+
+    ; the listener off, and whatever its socket took in (not accepted yet) reset
+    sub stop_listen() {
+        if mip_lslot == $ff
+            return
+        select(mip_lslot)
+        void mipcall(MIP_LISTEN_STOP, 0, 0, 0, 0)
+        void mipcall(MIP_FORCE_CLOSE, 0, 0, 0, 0)
+        clear_flags(mip_lslot)
+        mip_lslot = $ff
     }
 
     ; Never waits: runs the stack once, then a new socket for a connection
@@ -603,13 +708,18 @@ socket {
             return INVALID_SOCKET
         }
         errno = EWOULDBLOCK
-        if mip_fd != $ff
+        if mip_lslot == $ff {
+            ; all of mega-ip's sockets were in use: one may be free now
+            arm_listen()
             return INVALID_SOCKET
+        }
+        ubyte s = mip_lslot
+        select(s)
         ubyte st = mipcall(MIP_STATUS_POLL, 0, 0, 0, 0)
         ubyte acc = mipcall(MIP_ACCEPT_POLL, 0, 0, 0, 0)
         if acc & 2 != 0 {
-            ; the listener could not start (a connection was in the way)
-            void mipcall(MIP_FORCE_CLOSE, 0, 0, 0, 0)
+            ; the listener could not start: listen again
+            stop_listen()
             arm_listen()
             return INVALID_SOCKET
         }
@@ -618,20 +728,22 @@ socket {
         ubyte newfd = create(SOCK_STREAM)
         if newfd == INVALID_SOCKET {
             ; no socket for it: turn it away (a reset) and listen again
-            void mipcall(MIP_FORCE_CLOSE, 0, 0, 0, 0)
+            stop_listen()
             arm_listen()
             return INVALID_SOCKET
         }
         ; what came with the handshake (data and a FIN, or a reset)
-        mip_closed = false
-        mip_reset = false
-        mip_down = false
+        clear_flags(s)
         if st != 1
-            note_status(st)
-        mip_fd = newfd
-        sock_handle[newfd] = 0
+            note_status(s, st)
+        mip_slot_fd[s] = newfd
+        mip_slot_port[s] = sock_port[fd]
+        mip_lslot = $ff
+        sock_handle[newfd] = s
         sock_port[newfd] = sock_port[fd]
         sock_state[newfd] = STATE_CONNECTED
+        ; the next connection: another free socket listens
+        arm_listen()
         errno = EOK
         return newfd
     }

@@ -376,7 +376,7 @@ Tested on a MEGA65 and in Xemu (Linux, a TAP device).
   builds it from the mega-ip sources in `MEGAIP_DIR` (default
   `../mega-ip`, its local `prog8` branch, which takes the banks and
   `ML_ONLY` from the command line).  Its code and buffers take
-  `$12000-$19FFF`: keep other data out of them.  Banks 4 and 5 are the
+  `$12000-$19FFF` and `$1B000-$1EFFF`: keep other data out of them.  Banks 4 and 5 are the
   program's (why, and what it means for p8p8's modules:
   [mega65.md](mega65.md#why-bank-1); what the ML-only build leaves out:
   [mega65.md](mega65.md#the-ml-only-build)).
@@ -399,21 +399,23 @@ Tested on a MEGA65 and in Xemu (Linux, a TAP device).
   call mega-ip's poll, which takes in what arrived, answers ARP and ping,
   and sends what is queued.  A program that does not call the library
   for a while leaves frames in the controller (it holds three).
-- **One connection,** so `MAX_CONNECTIONS` is 1 (`EMFILE` for a second
-  one).  TCP only: no UDP.
+- **Three connections** (`MAX_CONNECTIONS`, `EMFILE` for a fourth):
+  `ETHML.BIN` is built with three of mega-ip's sockets, each with its own
+  rings, and the driver selects one before each call
+  ([mega65.md](mega65.md#several-sockets)).  `init()` refuses a build
+  with fewer.  TCP only: no UDP.
 - **Half-close:** after the peer's FIN, `recv()` returns 0 and `send()`
   goes on (mega-ip's CLOSE_WAIT); `close()` then sends the FIN once what
   is queued has been acknowledged.  `send()` fails only after a reset
   (`ECONNRESET`) or once the connection is gone (`ENOTCONN`).
 - **`listen()`** (`socket_features.MEGAIP_LISTEN`, on by default; off:
-  `EOPNOTSUPP`) uses mega-ip's listener, on that one connection: one
-  listening socket (`EADDRINUSE` for a second), and a connection is taken
-  in only while no other is open.  `accept()` runs the stack once and
-  gives the connection a socket of its own; while that socket, or one
-  from `connect()`, is open, `accept()` says `EWOULDBLOCK` and a client's
-  connect is not answered (it retries).  Once it is closed the listener
-  is armed again.  nettest's listen test closes its command connection
-  before the server connects back, on one-connection drivers.
+  `EOPNOTSUPP`) arms mega-ip's listener in one of its free sockets: one
+  listening socket (`EADDRINUSE` for a second).  `accept()` runs the
+  stack once and gives the connection it took a socket of its own, and
+  the listener moves to another free socket.  While all three are in
+  use, `accept()` says `EWOULDBLOCK` and a client's connect is not
+  answered (it retries) until one is closed; a `connect()` with no
+  socket free takes the listener's (it listens again once one is).
 - **The address:** DHCP in `init()` (15 seconds at most, `ENETDOWN`), or
   a static one: `socket_features.MEGAIP_ADDRESS`, `MEGAIP_GATEWAY` and
   `MEGAIP_NETMASK`, or `socket.mip_address` (and `_gateway`, `_netmask`)

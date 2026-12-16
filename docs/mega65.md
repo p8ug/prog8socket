@@ -12,10 +12,11 @@ reference (limits, feature switches, results) is in
 - **mega-ip** (Scott Hutter's TCP/IP stack for BASIC 65, public domain)
   is built with 64tass into **`ETHML.BIN`** (`make build/ETHML.BIN`, from
   `MEGAIP_DIR`, default `../mega-ip`): mega-ip built to run from bank 1
-  instead of the stock bank 4 (see [below](#why-bank-1)), and without
-  what only BASIC uses ([the ML-only build](#the-ml-only-build)).  It
+  instead of the stock bank 4 (see [below](#why-bank-1)), without
+  what only BASIC uses ([the ML-only build](#the-ml-only-build)), and
+  with three TCP sockets ([several sockets](#several-sockets)).  It
   needs mega-ip's local `prog8` branch, which lets 64tass's `-D` choose
-  the banks and `ML_ONLY`.  It is a binary blob with a jump table; the
+  the banks, `ML_ONLY` and the sockets.  It is a binary blob with a jump table; the
   program never links it.
 - **`src/socket_megaip.p8`** loads `ETHML.BIN` in `init()`, and calls it
   through a small stub that maps it in and out.  It refuses any other
@@ -38,14 +39,19 @@ out of these.
 | `$177C0-$177FF` | mega-ip's ML call staging area | |
 | `$17800-$17FFF` | free in mega-ip's window, for its code to grow into | the send ring before it moved |
 | `$18000-$18FFF` | mega-ip's receive ring (4 KB) | |
-| `$19000-$195FF` | one saved out-of-order segment (1460 bytes) | |
+| `$19000-$195B3` | one saved out-of-order segment (1460 bytes) | |
+| `$19600-$19671` | socket 0's context, while another is in use | 114 bytes |
 | `$19800-$19FFF` | mega-ip's send ring (2 KB) | aligned to its size |
+| `$1A000-$1AFFF` | not mega-ip's: `mega65_fb`'s cells | |
+| `$1B000-$1CFFF` | socket 1: receive ring `$1B000`, send ring `$1C000`, saved segment `$1C800`, context `$1CE00` | |
+| `$1D000-$1EFFF` | socket 2, the same at `$1D000` | |
 | `$01E00-$01EFF` | the driver's stub (copied in by `init()`) | free KERNAL memory, below the program; must stay outside `$2000-$7FFF` |
 | `$FFDE800-` | the controller's frame buffers | I/O, not RAM |
 | `$D6E0-$D6EF` | the controller's registers | MAC address at `$D6E9-$D6EE` |
 
-So, with networking: **bank 1 from `$12000` to `$19FFF` belongs to
-mega-ip.**  That is BASIC 65's variable space, which a compiled program
+So, with networking: **bank 1 from `$12000` to `$19FFF` and from
+`$1B000` to `$1EFFF` belongs to mega-ip.**  The receive ring, saved
+segment and send ring in the rows from `$18000` are socket 0's.  That is BASIC 65's variable space, which a compiled program
 does not use (BASIC's variables are gone after the program).  Banks 4
 and 5 are all the program's.
 
@@ -73,7 +79,8 @@ The build (`make build/ETHML.BIN`):
 ```
 64tass eth.asm --nostart -D EXEC_BANK=1 -D RING_BUFFER_BANK=1 \
     -D 'RING_BUFFER_BASE=$8000' -D 'TCP_OOO_BUFFER_BASE=$9000' \
-    -D ML_ONLY=1 -D TX_RING_BANK=1 -D 'TX_RING_BASE=$9800' -o ETHML.BIN
+    -D ML_ONLY=1 -D TX_RING_BANK=1 -D 'TX_RING_BASE=$9800' \
+    -D TCP_SOCKETS=3 -D 'EXTRA_SOCKETS_BASE=$B000' -o ETHML.BIN
 ```
 
 Without `ML_ONLY` (the first bank 1 build, `ETH1.BIN`) it differs from
@@ -92,7 +99,7 @@ file into bank 4 during a connection: pages, cells and data all intact.
 
 What limits mega-ip is the window, not bank 1.  Everything it reaches with
 the CPU must fit in CPU `$2000-$7FFF` (24 KB, `$12000-$17FFF`).  The stock
-build fills it but for about 360 bytes.  `-D ML_ONLY=1` leaves out the
+build fills it but for about 360 bytes (93 now).  `-D ML_ONLY=1` leaves out the
 code no machine-language caller needs, about 1.3 KB: the BASIC string
 calls (`ETH_TCP_SEND`, `ETH_TCP_SEND_STRING`, the BASIC string DNS
 calls), PETSCII translation, the byte-at-a-time receive (`RBUF_GET`), the
@@ -130,18 +137,18 @@ In `ETHML.BIN`:
 
 | CPU | What | Free |
 |---|---|---|
-| `$2000-$7113` | public jump table, state, two 1600-byte packet buffers, code | |
-| `$7114-$75FF` | | 1260 bytes |
+| `$2000-$7302` | public jump table, state, two 1600-byte packet buffers, code | |
+| `$7303-$75FF` | | 765 bytes |
 | `$7600-$768F` | ML jump table and the routines after it | |
 | `$7690-$77BF` | | 304 bytes |
 | `$77C0-$77FF` | ML call staging area | |
 | `$7800-$7FFF` | | 2048 bytes |
 
-So about 3.6 KB for new code (as of December 2026), against 360 bytes in
-the stock build.  New code past `$7800` needs its own `* = $7800` block,
+So about 3.1 KB for new code (as of December 2026, with the sockets,
+which took 495 bytes), against 93 bytes in the stock build.  New code past `$7800` needs its own `* = $7800` block,
 since the ML table and the staging area sit in between.  Bank 1 has room
-after mega-ip at `$1B000-$1F7FF`, past `mega65_fb`'s cells, but only for
-what mega-ip reaches by pointer or DMA, like the rings.
+after mega-ip at `$1F000-$1F7FF` (and more with fewer sockets), but
+only for what mega-ip reaches by pointer or DMA, like the rings.
 
 If a feature needs more room for code still, in order of effort:
 
@@ -152,6 +159,49 @@ If a feature needs more room for code still, in order of effort:
    now.  But the DMA rule puts that block at `$18000`: the receive ring and
    the saved segment would move up, and `mega65_fb`'s cells would be in the
    way again.  `$0000-$1FFF` cannot be mapped (the stub is at `$1E00`).
+
+### Several sockets
+
+mega-ip has one TCP connection.  `-D TCP_SOCKETS=n` (1 to 8; 1 is the
+stock build) gives it n, one at a time in its state, as a CPU switches
+processes:
+
+- Everything one connection keeps from one call to the next (ports and
+  addresses, sequence numbers, timers, the rings' indexes and places,
+  latched events) is now one block of 114 bytes, the context.  Each
+  socket keeps a copy of it in the ring bank; **switching** saves the
+  block to the socket's copy and loads another's, two DMA copies.
+- Each socket has its own **rings**: socket 0 the ones a one-socket build
+  has, socket n `$2000` bytes at `EXTRA_SOCKETS_BASE + (n-1) * $2000`
+  (receive ring, send ring, saved segment, context).
+- The caller **selects** a socket (ML table `$760C`, A = the socket; C=1
+  for none such, X = the number of sockets); the calls that follow act
+  on it.  `$7612` reads the selected socket's events, as the status
+  poll returns them.
+- A received **TCP segment** goes to the socket with its addresses and
+  ports, or else to one listening on its port: that socket is switched
+  in while the segment is handled, and the selected one back after.  A
+  segment for none gets a reset, as before.
+- The **status poll** runs the timers and sends of every socket with
+  work to do (data queued or unacknowledged, a close or handshake under
+  way, a window update due), switching each in and back; an idle
+  connection is not switched in.  It returns the selected socket's
+  events in A, as before, and in X a bit for each other socket with
+  events waiting (or closed), so the driver reads only those.
+- ARP, DNS, DHCP, ping and the deferred frame stay the stack's, not a
+  socket's.  The driver waits for `connect()` and `resolve()` and makes
+  one at a time, so they never overlap.
+
+It takes 495 bytes of code (only in the ML-only build: the stock build
+has no room).  mega-ip's own tests (`tests/test_sockets.py`, on its
+simulator) cover data and resets reaching the right socket, sends and
+retransmits of a socket that is not selected, a full ring in one and
+not the other, a listener beside a connection, and a segment for no
+socket; the whole suite passes on the one-socket build.
+
+The driver keeps which fd has which socket, `MAX_CONNECTIONS` is 3, and
+the listener sits in a free socket: one taken by `accept()` moves the
+listener to another.
 
 ### What this means for p8p8
 
@@ -170,7 +220,7 @@ If a feature needs more room for code still, in order of effort:
 ### p8p8's library modules
 
 What the modules of p8p8's MEGA65 library use, against mega-ip's
-`$12000-$19FFF`:
+`$12000-$19FFF` and `$1B000-$1EFFF`:
 
 | Module | Memory it uses | With networking |
 |---|---|---|
@@ -178,12 +228,12 @@ What the modules of p8p8's MEGA65 library use, against mega-ip's
 | `xmem` | attic RAM from `$8020000` | fine |
 | `mega65_fb` | its two pages at `$40000` and `$50000`, their cells at `$1A000` and `$1A800` | fine, with the cells moved (lib branch `fb-cells-1a000`; before it they were at `$12000` and `$12800`: **conflict**) |
 | `mega65_tiles` | the tiles' pixels from `$40000` on, the cells at `$5E000` | fine |
-| `mega65_sprites` | the pointer list in the program (bank 0); the pictures where the program puts them | fine with the pictures outside `$12000-$19FFF` |
+| `mega65_sprites` | the pointer list in the program (bank 0); the pictures where the program puts them | fine with the pictures outside mega-ip's memory |
 | `mega65_audio` samples, `mega65_files.load`, `mega65_dma`, `farmem` | the addresses the program gives | the same rule |
 | `cx16.rambank(n)` | maps bank 1, 4 or 5 in at `$A000` | **conflict**, see below |
 
-Free in bank 1 with networking: `$1A000-$1F7FF` (less `$1A000-$1AFFF`
-with `mega65_fb`).
+Free in bank 1 with networking: `$1A000-$1AFFF` (`mega65_fb`'s cells)
+and `$1F000-$1F7FF`.
 
 **`cx16.rambank()`.**  p8p8's `syslib` for the MEGA65 has the X16's RAM
 banks by mapping bank 1, 4 or 5 in at `$A000`.  Two problems with
@@ -248,7 +298,17 @@ one call, not lost.
 
 ## mega-ip pitfalls
 
-- **One TCP connection**, no UDP.  `listen()` uses that same connection.
+- **TCP only**, no UDP.  The stock build has one connection; ETHML.BIN
+  is built with three (see "Several sockets"), and `listen()` takes one
+  of them.
+- **ARP requests were never answered** on real hardware.  mega-ip drops
+  frames the core marks multicast, and the core marks a broadcast as
+  multicast too (its group bit is set), so every "who-has" was lost.
+  It went unseen while the peer still had the MEGA65 in its ARP cache:
+  a Mac forgets it after about 20 minutes, and then the soak failed
+  with every connect refused.  Xemu marks a broadcast as broadcast
+  only, so it never showed there.  Fixed in this project's mega-ip:
+  only frames marked multicast and not broadcast are dropped.
 - **Timeouts counted in polls, not time.**  ARP gives up after 15 polls
   times 8 tries: polled as fast as the machine runs, the first connect to
   a host failed long before its ARP reply could come.  The driver polls
@@ -256,7 +316,9 @@ one call, not lost.
 - **Local ports start at 49153 on every load** (and the count runs on
   past 65535 to 0).  A program run again reused the ports of its last
   run, which the server still kept in TIME_WAIT, and connects failed.
-  The driver picks a random start and keeps the count itself.
+  The driver picks a random start and keeps the count itself, and it
+  skips the ports of its other open connections (after 16384 connects
+  the count comes round to one kept open all along).
 - **DNS:** with a static address and no DNS server set, mega-ip uses
   8.8.8.8, which does not know names that only the LAN's server has.
 - Nothing runs in the background: the program must keep calling the

@@ -117,13 +117,14 @@ $(M65FEATURES): src/socket_features.p8 FORCE | build
 # mega-ip, the MEGA65's TCP/IP stack, loaded by the driver from the SD card:
 # built for bank 1 ($12000, BASIC's variable space), not the stock bank 4,
 # so that banks 4 and 5 stay the program's; without what only BASIC uses
-# and with the send ring out of mega-ip's window, for room there for code
-# (docs/mega65.md)
+# and with the send ring out of mega-ip's window, for room there for code;
+# three TCP sockets, the other two at $1b000 and $1d000 (docs/mega65.md)
 MEGAIP_BANK1 = -D EXEC_BANK=1 -D RING_BUFFER_BANK=1 -D 'RING_BUFFER_BASE=$$8000' \
-	-D 'TCP_OOO_BUFFER_BASE=$$9000' -D ML_ONLY=1 -D TX_RING_BANK=1 -D 'TX_RING_BASE=$$9800'
+	-D 'TCP_OOO_BUFFER_BASE=$$9000' -D ML_ONLY=1 -D TX_RING_BANK=1 -D 'TX_RING_BASE=$$9800' \
+	-D TCP_SOCKETS=3 -D 'EXTRA_SOCKETS_BASE=$$B000'
 build/ETHML.BIN: $(wildcard $(MEGAIP_DIR)/src/*.asm) | build
 	@test -f $(MEGAIP_DIR)/src/eth.asm || { echo "no mega-ip in $(MEGAIP_DIR): set MEGAIP_DIR"; exit 1; }
-	@grep -q '^TX_RING_BANK = ' $(MEGAIP_DIR)/src/eth.asm || { echo "$(MEGAIP_DIR) has no ML_ONLY and TX_RING_BANK: mega-ip's prog8 branch"; exit 1; }
+	@grep -q '^TCP_SOCKETS = ' $(MEGAIP_DIR)/src/eth.asm || { echo "$(MEGAIP_DIR) has no TCP_SOCKETS: mega-ip's prog8 branch"; exit 1; }
 	64tass $(MEGAIP_DIR)/src/eth.asm --nostart -q $(MEGAIP_BANK1) -o $@
 
 # syntax / semantic check of every program with both compilers

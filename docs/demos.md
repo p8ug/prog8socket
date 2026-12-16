@@ -29,7 +29,7 @@ name; without it that test skips.
 | Command | What it does |
 |---------|--------------|
 | `make` | Build every program for the C64, the X16 and the MEGA65, and a disk image |
-| `make build/ETHML.BIN` | Build mega-ip's `ETHML.BIN` (bank 1, ML only) for the MEGA65 from `MEGAIP_DIR` (default `../mega-ip`, its `prog8` branch) |
+| `make build/ETHML.BIN` | Build mega-ip's `ETHML.BIN` (bank 1, ML only, three sockets) for the MEGA65 from `MEGAIP_DIR` (default `../mega-ip`, its `prog8` branch) |
 | `make check` | Check every program with both compilers (`p8c` and `prog8c`) |
 | `make clean` | Empty `build/` |
 
