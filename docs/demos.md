@@ -8,7 +8,8 @@
 | `ntp.p8` | C64, X16 | Set the clock from an internet time server (SNTP over UDP) |
 | `nettest.p8` | C64, X16, MEGA65, RP6502 | The library's test suite, against `tools/nettestd.py` |
 | `netbench.p8` | C64, X16, MEGA65, RP6502 | TCP receive throughput |
-| `soak.p8` | C64, X16, MEGA65, RP6502 | Opens, uses and closes connections for a long time, to find leaks; stops on the stop key (`stopkey_platform.p8`: RUN/STOP, Escape on the RP6502) |
+| `soak.p8` | C64, X16, MEGA65, RP6502 | Opens, uses and closes connections for a long time, to find leaks; stops on the stop key (`stopkey_platform.p8`: RUN/STOP, Escape on the RP6502).  On the X16 and RP6502 it also writes `soak.txt` (each result and failure); on the X16 it leaves a trail in golden RAM |
+| `trailread.p8` | X16 | After a soak stopped (also after a reset): the soak's trail, and the ZiModem's open connections and free heap, to `trail.txt` |
 | `stream.p8` | C64, MEGA65 (the VIC and CIA) | Shows a text or bitmap video stream with sound from `tools/streamd.py` |
 | `ovltest.p8` | C64 (p8p8) | What works in p8p8's overlays (REU) and what they cost, see [overlays](overlays.md) |
 | `nettestovl.p8`, `nettestovl2.p8` | C64 (p8p8) | The test suite with the socket library in overlays |

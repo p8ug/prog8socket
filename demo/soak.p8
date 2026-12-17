@@ -25,6 +25,24 @@
 ; the log connection fails, and sends DONE <ok> <fail>:
 ;
 ;   TIMEOUT=2000 tools/c64u_nettest.sh build/soakc64.prg   (with --soak-minutes)
+;
+; Where nettest keeps a file log (nettest_platform.FILE_LOG: the X16, the
+; RP6502) the soak keeps one too, soak.txt: each line starts with the
+; jiffy clock, and it has START, every RESULT line, every failed cycle
+; (FAIL <cycle> <what>) and END.  It survives a hang or a lost connection,
+; so it tells whether the computer still ran after the network stopped.
+;
+; On the X16 the soak also leaves a trail in golden RAM, which a reset
+; leaves alone ($0780, socket_uart.TRAIL; the drivers add theirs):
+;
+;   +0  "TRL1"            +4  cycle (long)       +8  phase: 1 create,
+;   2 connect, 3 echo/source, 4 close, 0 between  +9  driver step
+;   +10 driver steps (word)   +12 jiffies at the cycle's start (word)
+;   +14 stack pointer then    +15 kind           +16 the driver's last
+;   command (8 bytes)
+;
+; demo/trailread.p8 writes it to trail.txt after a hang, with the
+; modem's connections (ATC0) and free heap (ATI11).
 ;   make run-soak SOAK_MINUTES=30
 ;
 %zeropage basicsafe
@@ -34,6 +52,8 @@
 %import socket_platform
 %import nettest_config
 %import stopkey_platform
+%import nettest_platform
+%import filelog
 
 main {
     const uword ECHO_SIZE   = 200
@@ -51,6 +71,7 @@ main {
     str line = "?" * 100
     str msg = "?" * 255
     str why = "?" * 40                      ; what the last failure was (ascii)
+    str fmsg = "?" * 255                    ; a line for the file log
     ubyte logfd
     ; a driver with one connection: each line to the server on a connection
     ; of its own (log_line())
@@ -74,9 +95,19 @@ main {
     sub start() {
         txt.lowercase()
         txt.print("soak: tcp connection cycles\n")
+        if nettest_platform.FILE_LOG {
+            if filelog.start("soak.txt")
+                txt.print("log file: soak.txt\n")
+        }
         if not socket.init() {
             txt.print("no network\n")
+            file_note(iso:"END no network")
             return
+        }
+        file_note(iso:"START")
+        if TRAIL != 0 {
+            sys.memset(TRAIL, 24, 0)
+            void strings.copy(iso:"TRL1", TRAIL)
         }
         defer socket.close_all()            ; on every way out, also sys.exit()
         logfd = open_cmd(iso:"SOAKTIME")
@@ -101,7 +132,14 @@ main {
         ubyte kind = KIND_ECHO
         uword t = socket.jiffies()
         repeat {
+            if TRAIL != 0 {
+                pokel(TRAIL + 4, cycles)
+                pokew(TRAIL + 12, socket.jiffies())
+                @(TRAIL + 14) = stack_pointer()
+                @(TRAIL + 15) = kind
+            }
             bool ok = cycle(kind)
+            phase(0)
             cycles++
             since_report++
             uword now = socket.jiffies()
@@ -117,6 +155,13 @@ main {
                 kind_fails[kind]++
                 last_fail_cycle = cycles
                 in_a_row++
+                if nettest_platform.FILE_LOG {
+                    void strings.copy(iso:"FAIL ", msg)
+                    void strings.append(msg, conv.str_l(cycles))
+                    void strings.append(msg, iso:" ")
+                    void strings.append(msg, why)
+                    file_note(msg)
+                }
             }
             if since_report == REPORT_EVERY or in_a_row == GIVE_UP {
                 log_ok = report()
@@ -155,6 +200,7 @@ main {
             }
         }
 
+        file_note(iso:"END")
         txt.print("\nsoak ")
         if in_a_row == GIVE_UP
             txt.print("gave up: 20 failures in a row\n")
@@ -182,11 +228,13 @@ main {
 
     ; one connection of the given kind; false (and why) when anything failed
     sub cycle(ubyte kind) -> bool {
+        phase(1)
         ubyte fd = socket.create(socket.SOCK_STREAM)
         if fd == socket.INVALID_SOCKET
             return failed("create")
         if fd > fd_hi
             fd_hi = fd
+        phase(2)
         if not socket.connect(fd, cfg.server, cfg.port) {
             void failed("connect")
             void socket.close(fd)
@@ -198,12 +246,14 @@ main {
         if h > handle_hi
             handle_hi = h
 
+        phase(3)
         bool ok
         when kind {
             KIND_ECHO -> ok = echo(fd, true)
             KIND_SOURCE -> ok = source(fd)
             else -> ok = echo(fd, false)
         }
+        phase(4)
         if not socket.close(fd) and ok
             return failed("close")
         return ok
@@ -312,7 +362,33 @@ main {
         txt.print_uw(ms)
         txt.print(" ms each\n")
 
+        file_note(msg)
         return log_line()
+    }
+
+    ; the trail (X16): where in the cycle the soak is
+    const uword TRAIL = if sys.target == 16 $0780 else 0
+    sub phase(ubyte p) {
+        if TRAIL != 0
+            @(TRAIL + 8) = p
+    }
+
+    asmsub stack_pointer() clobbers(X) -> ubyte @A {
+        %asm {{
+            tsx
+            txa
+            rts
+        }}
+    }
+
+    ; a line (ascii) to the file log, after the jiffy clock
+    sub file_note(uword text) {
+        if not nettest_platform.FILE_LOG
+            return
+        void strings.copy(conv.str_uw(socket.jiffies()), fmsg)
+        void strings.append(fmsg, iso:" ")
+        void strings.append(fmsg, text)
+        void filelog.line(fmsg)
     }
 
     ; msg (ascii) with a LF on the log connection, or with LOG_PER_LINE on

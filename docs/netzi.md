@@ -60,7 +60,7 @@ On an X16 with four UARTs and the modem on the third (`$9F80`):
 | `$A0F0`-`$A0F1` | the modem's UART (proposed, `FEAT_UART_ADDR`): put there by the loader before the first call, 0 (as in the file) to look for it |
 | `$A0F4`-`$A0FD` | the description (proposed, see [drivers](drivers.md#calypso-commander-x16)): layout 1, 4 sockets, `ZIMO`, socket features `$00184E37` |
 | `$A0FE`-`$A0FF` | capability bits `$0001` |
-| `$A100`- | the Prog8 library (`netzi/netzi.p8`): its own jump table, code, variables, the packet slots; ends at `$BFA0` (95 bytes left in the bank) |
+| `$A100`- | the Prog8 library (`netzi/netzi.p8`): its own jump table, code, variables, the packet slots; ends at `$BF8E` (113 bytes left in the bank; prog8c's build ends at `$BFF3`) |
 
 Sources: `netzi/netzi_front.asm` (the first page, 64tass),
 `netzi/netzi.p8` (the API on ZiModem, adapted from

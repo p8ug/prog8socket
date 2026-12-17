@@ -81,6 +81,12 @@ and only `$9F80` answered `AT` with `OK`, so that is the modem.
   carries only its low byte (`[ 21 ...]`).  The driver matches packets on
   the low byte and connects anew when a new id's low byte is that of a
   connection still open (a long-lived one, 256 connections older).
+  The ids count on until the ESP32 restarts, past 65535 (a 60 minute
+  soak makes about 41000 connections): the drivers keep each id as the
+  text the modem sent.  When they kept a 16 bit id, `ATHn` past 65535
+  named no connection, its `ERROR` was taken for "closed already", and
+  after about 14 such connections left open the modem refused every
+  connect (2026-12-17).
 - **`ATC` fails with `NO ANSWER`** both for a name that does not resolve
   and for a refused connection: the driver gives `EHOSTUNREACH` for a
   name, `ECONNREFUSED` for a dotted ip.
@@ -88,6 +94,18 @@ and only `$9F80` answered `AT` with `OK`, so that is the modem.
   the n bytes**, which then reach the command line as if typed.  The
   driver waits about 3 ms for that `ERROR` before sending the bytes, and
   gets back in step (`^C`, `AT` until `OK`) if a send still fails.
+- **An `ATTn` that gets fewer than n bytes waits for the rest** for 60 s
+  after the last byte, and takes everything sent meanwhile as data, `AT`
+  and `^C` too (the firmware's serial timeout); then it answers `ERROR`.
+  That happens when the UART stalls during a send, or a program stops
+  in the middle of one.  So to get back in step, and before looking for
+  the modem at 115200 and up, the drivers first send 256 NULs (as many
+  as the largest `ATTn`, about 11 ms at 230400): they complete the
+  `ATTn`, whose `OK` or `ERROR` is thrown away, and the command line
+  ignores the rest.  The connection the NULs went to is hung up (`ATHn`).
+  Tested with `ATT200` and 10 bytes: `AT` answered after 20 jiffies
+  instead of up to 60 s, and a new program found the modem in its usual
+  time (2026-12-17).
 - **The driver (2026-12-10):** nettest 24 pass, 0 fail, 12 skip (UDP,
   half-close, listen); about 8 KB/s each way at 115200 baud; a 10 minute
   soak 5856 cycles without a failure, overrun or resync.

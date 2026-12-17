@@ -121,12 +121,17 @@ netzi {
     ubyte[SLOTS] slot_off               ; the next byte to read
     ubyte[SLOTS] slot_next              ; the socket's next slot, $ff: none
     bool[SOCKETS] used                  ; connected (or was, until net_close)
-    uword[SOCKETS] conn_id              ; ZiModem's connection id
+    ; ZiModem's connection ids, as the modem wrote them: they count on
+    ; past 65535 (an int there), and ATCn and ATHn need only the text.
+    ; Packets and NO CARRIER are matched by the low byte (conn_lo).
+    const ubyte ID_LEN = 11
+    ubyte[SOCKETS * ID_LEN] conn_id
+    ubyte[SOCKETS] conn_lo
     ubyte[SOCKETS] q_first              ; the socket's oldest slot, $ff: none
     ubyte[SOCKETS] q_last               ; its newest
     bool[SOCKETS] closed                ; NO CARRIER seen, or a send failed
     ubyte[SOCKETS] err                  ; the error bits of the status
-    uword current                       ; ATTn's connection, 0: none
+    ubyte current                       ; ATTn's connection: socket + 1, 0: none
 
     ; kept names (net_gethostbyname)
     ubyte[NAMES * NAME_LEN] names
@@ -176,7 +181,7 @@ netzi {
     ; proposed: the modem's identification (ASCII, in this bank), its
     ; address in $04-$05
     sub net_info() {
-        pokew($04, info)
+        zp04 = info
     }
 
     sub net_open() {
@@ -201,7 +206,7 @@ netzi {
         ; the host: a kept name (240.0.0.n) or the dotted address
         bool by_name = ip4[0] == NAME_NET and ip4[1] == 0 and ip4[2] == 0 and ip4[3] < NAMES
         ubyte result
-        uword id
+        ubyte id
         repeat {
             ; built anew each time: the ATH below uses cmd too
             void strings.copy("ATC\"", cmd)
@@ -220,21 +225,23 @@ netzi {
             result = command(cmd, WAIT_LONG)
             if result != R_CONNECT
                 break
-            id = line_number(8)                 ; "CONNECT n"
+            id = lsb(line_number(8))            ; "CONNECT n"
             ; packets carry the id's low byte only: an open connection 256
             ; ids older must not be mistaken for this one, so connect anew
             if socket_of(id) == $ff
                 break
             void strings.copy("ATH", cmd)
-            void strings.append(cmd, conv.str_uw(id))
+            void strings.append(cmd, &line + 8)
             void command(cmd, 60)
         }
         when result {
             R_CONNECT -> {
                 used[s] = true
-                conn_id[s] = id
+                conn_lo[s] = id
+                ; the id as the modem wrote it ("CONNECT n" is still in line)
+                void strings.ncopy(&line + 8, id_text(s), ID_LEN - 1)
                 closed[s] = false
-                current = id
+                current = s + 1
             }
             R_TIMEOUT -> {
                 resync()
@@ -261,10 +268,10 @@ netzi {
 
     sub net_send() {
         ubyte s = @($04)
-        uword size = peekw($05)
-        uword data = peekw($07)
+        uword size = zp05
+        uword data = zp07
         @($04) = 1
-        pokew($05, 0)
+        zp05 = 0
         if s >= SOCKETS or not used[s] or closed[s]
             return
         if size > MAX_SEND
@@ -282,32 +289,38 @@ netzi {
         send_line(cmd)
         ; A connection that is gone gets ERROR at once, before the modem
         ; reads the bytes: they would then be taken as commands.  So wait
-        ; a moment for that first (about 3 ms).
+        ; a moment for that first (about 3 ms).  Anything else that comes
+        ; then is not the answer: the modem waits for the bytes (up to 60
+        ; s after the last byte it got, swallowing commands), so send them.
         repeat 400 {
             if netzi_uart.can_read() {
-                void reply(30)
-                gone(s)
-                return
+                if reply(30) == R_ERROR {
+                    gone(s)
+                    return
+                }
+                break
             }
         }
-        void netzi_uart.write(data, size)
-        if reply(WAIT_LONG) == R_OK {
+        ; (a write that stalled leaves the modem waiting for the rest)
+        if netzi_uart.write(data, size) and reply(WAIT_LONG) == R_OK {
             @($04) = 0
-            pokew($05, size)
+            zp05 = size
             return
         }
         ; the connection went just now (the bytes may have gone to the
-        ; command line), or bytes were lost: get back in step
+        ; command line), or bytes were lost: get back in step, and hang up
+        ; (its server may have got the NULs as data)
         resync()
         gone(s)
+        hang_up(s)
     }
 
     sub net_recv() {
         ubyte s = @($04)
-        uword size = peekw($05)
-        uword data = peekw($07)
+        uword size = zp05
+        uword data = zp07
         @($04) = 1
-        pokew($05, 0)
+        zp05 = 0
         if s >= SOCKETS or not used[s]
             return
         if q_first[s] == $ff and not closed[s]
@@ -334,7 +347,7 @@ netzi {
             }
         }
         @($04) = 0
-        pokew($05, n)
+        zp05 = n
     }
 
     ; the four sockets' status at $04-$07: 1 data waiting, 2 connected,
@@ -365,8 +378,8 @@ netzi {
     ; keep the name, return its stand-in address (ip $04-$13, type $14,
     ; res $15: 0, or 1 with type 0 when the name is too long)
     sub net_gethostbyname() {
-        uword name = peekw($04)
-        uword size = peekw($06)
+        uword name = zp04
+        uword size = zp06
         ubyte i
         for i in 4 to $14
             @(i) = 0
@@ -390,15 +403,19 @@ netzi {
     ; ------------------------------------------------------------------
 
     sub close_socket(ubyte s) {
-        void strings.copy("ATH", cmd)
-        void strings.append(cmd, conv.str_uw(conn_id[s]))
-        ; ERROR when the connection is gone already: closed all the same
-        if command(cmd, 60) == R_TIMEOUT
-            resync()
-        if current == conn_id[s]
-            current = 0
+        hang_up(s)
         used[s] = false
         drop_slots(s)
+    }
+
+    ; ATHn: ERROR when the connection is gone already, closed all the same
+    sub hang_up(ubyte s) {
+        void strings.copy("ATH", cmd)
+        void strings.append(cmd, id_text(s))
+        if command(cmd, 60) == R_TIMEOUT
+            resync()
+        if current == s + 1
+            current = 0
     }
 
     ; give back the slots holding socket s's unread data
@@ -417,10 +434,10 @@ netzi {
 
     ; the socket of a packet's or NO CARRIER's connection id, $ff for
     ; none: only the low byte is compared (a packet header has only that)
-    sub socket_of(uword id) -> ubyte {
+    sub socket_of(ubyte id) -> ubyte {
         ubyte s
         for s in 0 to SOCKETS - 1 {
-            if used[s] and lsb(conn_id[s]) == lsb(id)
+            if used[s] and conn_lo[s] == id
                 return s
         }
         return $ff
@@ -428,14 +445,19 @@ netzi {
 
     ; make socket s's connection the current one (ATCn), for ATTn
     sub select(ubyte s) -> bool {
-        if current == conn_id[s]
+        if current == s + 1
             return true
         void strings.copy("ATC", cmd)
-        void strings.append(cmd, conv.str_uw(conn_id[s]))
+        void strings.append(cmd, id_text(s))
         if command(cmd, 60) != R_OK
             return false
-        current = conn_id[s]
+        current = s + 1
         return true
+    }
+
+    ; socket s's connection id (text)
+    sub id_text(ubyte s) -> uword {
+        return &conn_id + s * ID_LEN
     }
 
     ; an XON's answer, read in one go (see netzi_uart.xon_answer())
@@ -486,7 +508,7 @@ netzi {
                     return
                 }
                 if starts("NO CARRIER") {
-                    s = socket_of(line_number(10))
+                    s = socket_of(lsb(line_number(10)))
                     if s != $ff
                         closed[s] = true
                 }
@@ -525,7 +547,7 @@ netzi {
         }
         if (at as uword) + size > buf_n
             size = buf_n - at                   ; cut short: keep what came
-        ubyte s = socket_of(id)
+        ubyte s = socket_of(lsb(id))
         if s == $ff or size == 0
             return                              ; for no socket of ours
         if size > PACKET
@@ -605,6 +627,11 @@ netzi {
     ; The UART the loader names (proposed): its address, put at $A0F0-$A0F1
     ; before the first call (from the settings in NET.CFG), 0 for none.
     &uword uart_addr = $a0f0
+    ; the arguments and results in $04-$08 (the jump table's), as words
+    &uword zp04 = $04
+    &uword zp05 = $05
+    &uword zp06 = $06
+    &uword zp07 = $07
     ; find_speed() tries only the speeds the modem is usually left at: on
     ; for find_modem()'s first search of every UART, and after it found the
     ; modem in that search (set_speed() only moves it to those speeds)
@@ -650,6 +677,8 @@ netzi {
             ubyte wait = 8
             if sp <= SP_4800
                 wait = 30
+            if sp >= SP_115200
+                nuls()
             netzi_uart.put(3)
             drain(wait / 2)
             if command("AT", wait) == R_OK {
@@ -676,12 +705,24 @@ netzi {
     ; back in step with the modem's command line after something went
     ; wrong: let it finish, throw away what it said, until AT gives OK
     sub resync() {
+        nuls()
         repeat 3 {
             drain(20)
             if command("AT", 30) == R_OK
                 return
             netzi_uart.put(3)
         }
+    }
+
+    ; An ATTn the modem still waits for the bytes of (after a stall, or
+    ; a program that stopped) swallows everything for 60 s after the last
+    ; byte, AT and ^C too: MAX_SEND NULs complete any ATTn (it sends its
+    ; OK or ERROR then, to be thrown away), and the command line ignores
+    ; them.  find_speed() sends them only at the speeds a program leaves
+    ; the modem at (115200 and up): 256 bytes take 8.5 s at 300.
+    sub nuls() {
+        repeat MAX_SEND
+            netzi_uart.put(0)
     }
 
     sub send_line(uword text) {
@@ -761,17 +802,14 @@ netzi {
         return number_at(&at)
     }
 
-    ; the number at line[@(pos)] after spaces; pos moves past it
+    ; the number at line[@(pos)] after spaces; pos moves past it (line
+    ; ends with a 0)
     sub number_at(uword pos) -> uword {
         ubyte i = @(pos)
-        while i < line_n and line[i] == ' '
+        while line[i] == ' '
             i++
-        uword v = 0
-        while i < line_n and line[i] >= '0' and line[i] <= '9' {
-            v = v * 10 + (line[i] - '0')
-            i++
-        }
-        @(pos) = i
+        uword v = conv.str2uword(&line + i)
+        @(pos) = i + cx16.r15L              ; (the digits it took)
         return v
     }
 }

@@ -23,6 +23,11 @@ socket_uart {
     ; the UART in use: 0 until init() (or the program) sets it
     uword @requirezp base
 
+    ; A trail for finding where the computer stops (docs/drivers.md): the
+    ; driver writes its step and the start of each command here, in golden
+    ; RAM, which a reset leaves alone.  0: no trail
+    const uword TRAIL = $0780
+
     ; where expansion cards' I/O can be, in steps of 8; $9FB0-$9FBF is
     ; left out (the emulator's debug registers)
     const uword SCAN_FIRST = $9f60

@@ -347,6 +347,19 @@ about ZiModem on the way: [serial design](serial-design.md).
   send, `coll` connects redone (ZiModem's id clash, see [serial
   design](serial-design.md)), `none` requests without an answer.  `ovr`,
   `drop`, `rsync` and `stall` should stay 0.
+- **A send that goes wrong** (no `OK` after the bytes, or a byte the
+  UART had no room for within a second) fails with `ECONNRESET`: the
+  driver gets back in step with the command line (256 NULs first, for
+  an `ATTn` still waiting for bytes, see [serial
+  design](serial-design.md)) and hangs the connection up.  `init()`
+  sends the NULs too, at 115200 and up, for an earlier program that
+  stopped in the middle of a send.
+- **Trail:** the driver writes its step (+9), a count of steps (+10,
+  word) and the start of its last command (+16, 8 bytes) to
+  `socket_uart.TRAIL` (`$0780`, golden RAM, which a reset leaves alone),
+  beside the soak's own fields (layout in `demo/soak.p8`).  After a hang,
+  `demo/trailread.p8` writes it to `trail.txt`.  `TRAIL = 0` turns it
+  off.
 - The packets' checksum (crc8) is not checked yet.
 - Tested on an X16 (2026-12-11 and 12): nettest 24 pass, 0 fail, 12 skip
   (UDP, half-close, listen) at every speed.  At 230400 about 10.8 KB/s

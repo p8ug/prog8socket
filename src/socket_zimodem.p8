@@ -73,11 +73,16 @@ socket {
     ; receive rings, one per slot
     uword zm_rings = memory("zimodem_rings", MAX_CONNECTIONS * ZM_RING, 256)
     ubyte[MAX_CONNECTIONS] zm_fd                ; $ff: slot free
-    uword[MAX_CONNECTIONS] zm_id                ; ZiModem's connection id
+    ; ZiModem's connection ids, as the modem wrote them: they count on
+    ; past 65535 (an int there), and ATCn and ATHn need only the text.
+    ; Packets and NO CARRIER are matched by the low byte (zm_lo).
+    const ubyte ZM_ID_LEN = 11
+    ubyte[MAX_CONNECTIONS * ZM_ID_LEN] zm_id
+    ubyte[MAX_CONNECTIONS] zm_lo
     uword[MAX_CONNECTIONS] zm_head              ; next byte written (0..ZM_RING-1)
     uword[MAX_CONNECTIONS] zm_tail              ; next byte read
     bool[MAX_CONNECTIONS] zm_closed             ; NO CARRIER seen
-    uword zm_current                            ; ATTn's connection, 0: none
+    ubyte zm_current                            ; ATTn's connection: slot + 1, 0: none
 
     ; the last line from the modem (ascii, CR LF taken off)
     ubyte[80] zm_line
@@ -187,6 +192,8 @@ socket {
             ubyte wait = 8
             if sp <= SP_4800
                 wait = 30
+            if sp >= SP_115200
+                nuls()
             socket_uart.put(3)
             drain(wait / 2)
             if command(iso:"AT", wait) == R_OK {
@@ -296,7 +303,7 @@ socket {
             return false
         }
         ubyte result
-        uword id
+        ubyte id
         repeat {
             void strings.copy(iso:"ATC\"", zm_cmd)
             void strings.append(zm_cmd, host)
@@ -306,7 +313,7 @@ socket {
             result = command(zm_cmd, timeout)
             if result != R_CONNECT
                 break
-            id = line_number(8)                     ; "CONNECT n"
+            id = lsb(line_number(8))                ; "CONNECT n"
             ; packets carry the id's low byte only: an open connection 256
             ; ids older must not be mistaken for this one, so connect anew
             ; (the next id differs)
@@ -314,17 +321,19 @@ socket {
                 break
             zm_collisions++
             void strings.copy(iso:"ATH", zm_cmd)
-            void strings.append(zm_cmd, conv.str_uw(id))
+            void strings.append(zm_cmd, &zm_line + 8)
             void command(zm_cmd, 60)
         }
         when result {
             R_CONNECT -> {
                 zm_fd[slot] = fd
-                zm_id[slot] = id
+                zm_lo[slot] = id
+                ; the id as the modem wrote it ("CONNECT n" is still in zm_line)
+                void strings.ncopy(&zm_line + 8, id_text(slot), ZM_ID_LEN - 1)
                 zm_head[slot] = 0
                 zm_tail[slot] = 0
                 zm_closed[slot] = false
-                zm_current = zm_id[slot]
+                zm_current = slot + 1
                 sock_handle[fd] = slot
                 sock_state[fd] = STATE_CONNECTED
                 errno = EOK
@@ -376,24 +385,39 @@ socket {
         send_line(zm_cmd)
         ; A connection that is gone gets ERROR at once, before the modem
         ; reads the bytes: they would then be taken as commands.  So wait
-        ; a moment for that first (about 3 ms).
+        ; a moment for that first (about 3 ms).  Anything else that comes
+        ; then is not the answer: the modem waits for the bytes (up to 60
+        ; s after the last byte it got, swallowing commands), so send them.
         repeat 400 {
             if socket_uart.can_read() {
-                void reply(30)
-                errno = ECONNRESET
-                return SOCKET_ERROR
+                if reply(30) == R_ERROR {
+                    errno = ECONNRESET
+                    return SOCKET_ERROR
+                }
+                break
             }
         }
+        ; put() drops a byte it had no room for (a stall): the modem then
+        ; still waits for the rest, so no use waiting for its answer
+        uword stalls = socket_uart.stalls
         uword i
-        for i in 0 to size - 1
+        trail(6)
+        for i in 0 to size - 1 {
             socket_uart.put(buf[i])
-        if reply(timeout) == R_OK {
+            if socket_uart.stalls != stalls
+                break
+        }
+        trail(7)
+        if socket_uart.stalls == stalls and reply(timeout) == R_OK {
             errno = EOK
             return size
         }
         ; the connection went just now (the bytes may have gone to the
-        ; command line), or bytes were lost: get back in step
+        ; command line), or bytes were lost: get back in step, and hang up
+        ; (its server may have got the NULs as data)
         resync()
+        void hang_up(slot)
+        zm_closed[slot] = true
         errno = ECONNRESET
         return SOCKET_ERROR
     }
@@ -446,6 +470,19 @@ socket {
         return n
     }
 
+    ; ATHn: ERROR when the connection is gone already, closed all the
+    ; same.  False when the modem did not answer.
+    sub hang_up(ubyte slot) -> bool {
+        void strings.copy(iso:"ATH", zm_cmd)
+        void strings.append(zm_cmd, id_text(slot))
+        bool ok = command(zm_cmd, 60) != R_TIMEOUT
+        if not ok
+            resync()
+        if zm_current == slot + 1
+            zm_current = 0
+        return ok
+    }
+
     ; Close the socket.  The fd is always freed.
     sub close(ubyte fd) -> bool {
         if not valid_fd(fd)
@@ -454,16 +491,10 @@ socket {
         errno = EOK
         if sock_state[fd] == STATE_CONNECTED or sock_state[fd] == STATE_EOF {
             ubyte slot = sock_handle[fd]
-            void strings.copy(iso:"ATH", zm_cmd)
-            void strings.append(zm_cmd, conv.str_uw(zm_id[slot]))
-            ; ERROR when the connection is gone already: closed all the same
-            if command(zm_cmd, 60) == R_TIMEOUT {
-                resync()
+            if not hang_up(slot) {
                 errno = EIO
                 ok = false
             }
-            if zm_current == zm_id[slot]
-                zm_current = 0
             zm_fd[slot] = $ff
         }
         free_fd(fd)
@@ -504,7 +535,7 @@ socket {
     sub slot_of(uword id) -> ubyte {
         ubyte s
         for s in 0 to MAX_CONNECTIONS - 1 {
-            if zm_fd[s] != $ff and lsb(zm_id[s]) == lsb(id)
+            if zm_fd[s] != $ff and zm_lo[s] == lsb(id)
                 return s
         }
         return $ff
@@ -512,16 +543,21 @@ socket {
 
     ; make slot's connection the current one (ATCn), for ATTn
     sub select(ubyte slot) -> bool {
-        if zm_current == zm_id[slot]
+        if zm_current == slot + 1
             return true
         void strings.copy(iso:"ATC", zm_cmd)
-        void strings.append(zm_cmd, conv.str_uw(zm_id[slot]))
+        void strings.append(zm_cmd, id_text(slot))
         if command(zm_cmd, 60) != R_OK {
             errno = ENOTCONN
             return false
         }
-        zm_current = zm_id[slot]
+        zm_current = slot + 1
         return true
+    }
+
+    ; slot's connection id (text)
+    sub id_text(ubyte slot) -> uword {
+        return &zm_id + slot * ZM_ID_LEN
     }
 
     ; an XON's answer, read in one go (socket_uart.burst(): nothing holds
@@ -547,7 +583,9 @@ socket {
             return
         ; the XON and the whole answer in one go, interrupts off
         zm_xons++
+        trail(4)
         zm_buf_n = socket_uart.xon_answer(&zm_buf)
+        trail(5)
         if zm_buf_n == 0 {
             zm_noanswer++
             return
@@ -671,6 +709,7 @@ socket {
     ; wrong: let it finish, throw away what it said, until AT gives OK.
     sub resync() {
         zm_resyncs++
+        nuls()
         repeat 3 {
             drain(20)
             if command(iso:"AT", 30) == R_OK
@@ -679,12 +718,39 @@ socket {
         }
     }
 
+    ; An ATTn the modem still waits for the bytes of (after a stall, or
+    ; a program that stopped) swallows everything for 60 s after the last
+    ; byte, AT and ^C too: MAX_SEND NULs complete any ATTn (it sends its
+    ; OK or ERROR then, to be thrown away), and the command line ignores
+    ; them.  find_speed() sends them only at the speeds a program leaves
+    ; the modem at (115200 and up): 256 bytes take 8.5 s at 300.
+    sub nuls() {
+        repeat MAX_SEND
+            socket_uart.put(0)
+    }
+
     sub send_line(uword s) {
+        trail(1)
+        ubyte i = 0
         while @(s) != 0 {
             socket_uart.put(@(s))
+            if i < 8 {
+                @(socket_uart.TRAIL + 16 + i) = @(s)
+                i++
+            }
             s++
         }
+        if i < 8
+            @(socket_uart.TRAIL + 16 + i) = 0
         socket_uart.put(13)
+    }
+
+    ; the step the driver is at, and one more step, in the trail
+    sub trail(ubyte step) {
+        if socket_uart.TRAIL != 0 {
+            @(socket_uart.TRAIL + 9) = step
+            pokew(socket_uart.TRAIL + 10, peekw(socket_uart.TRAIL + 10) + 1)
+        }
     }
 
     sub command(uword s, uword wait) -> ubyte {
@@ -696,6 +762,8 @@ socket {
     ; NO ANSWER (R_TIMEOUT after `wait` jiffies without one).  The first
     ; other line is kept in zm_info.
     sub reply(uword wait) -> ubyte {
+        trail(2)
+        defer trail(3)
         zm_info[0] = 0
         uword t0 = cbm.RDTIM16()
         repeat {

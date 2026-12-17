@@ -69,7 +69,7 @@ PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
 PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg build/nettestc64wic.prg build/soakc64wic.prg
-PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/zibaudcx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
+PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/zibaudcx16.prg build/trailreadcx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
 PROGSM65 = build/nettestm65.prg build/soakm65.prg build/netbenchm65.prg build/streamm65.prg
 PROGSRP = build/nettestrp.rp6502 build/mainrp.rp6502 build/soakrp.rp6502 build/netbenchrp.rp6502
 PROGS	= $(PROGSC64) $(PROGSCX16) $(PROGSM65) $(PROGSRP) build/NETZI.BIN
@@ -150,7 +150,7 @@ build/NETZI.BIN: netzi/netzi_front.asm $(NETZISRCS) | build
 # turn off folds away)
 check: $(CONFIG) $(M65FEATURES)
 	@for pt in main:c64 main:cx16 nk:c64 nk:cx16 nettest:c64 nettest:cx16 ntp:c64 ntp:cx16 \
-			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16 bigread:c64 ziprobe:cx16 zibaud:cx16; do \
+			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16 bigread:c64 ziprobe:cx16 zibaud:cx16 trailread:cx16; do \
 		p=$${pt%:*}; t=$${pt#*:}; \
 		{ \
 			echo "check $$p ($$t)"; \
