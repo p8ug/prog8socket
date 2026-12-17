@@ -6,6 +6,7 @@
 ;                net_recv, net_poll, net_gethostbyname, net_caps
 ;   $A015-$A01A  proposed (not upstream's): net_init, net_info
 ;   $A0A0-$A0EF  the library's command buffer (no room for it there)
+;   $A0F0-$A0F1  proposed: the modem's UART, put there by the loader
 ;   $A0F4-$A0FD  the description of the file (our proposal, see the
 ;                socket library's docs/drivers.md): layout 1, 4 sockets,
 ;                "ZIMO", the socket feature bits
@@ -111,7 +112,12 @@ keep        .fill 8
             .fill $a0a0 - *, 0
 CMD         .fill 80
 
-            .cerror * > $a0f4, "the first page's code is too long"
+            .cerror * > $a0f0, "the first page's code is too long"
+
+; the modem's UART (proposed, FEAT_UART_ADDR): the loader may put its
+; address here before the first call (e.g. from NET.CFG), 0: look for it
+UART_ADDR   .word 0
+            .fill 2, 0
 
 ; the socket feature bits (socket_calypso_hw.FEAT_*)
 FEAT_SOCK_ERROR  = 1 << 0
@@ -124,7 +130,8 @@ FEAT_INFO        = 1 << 10
 FEAT_INIT        = 1 << 11
 FEAT_TCP         = 1 << 14
 FEAT_SEND_STATUS = 1 << 19
-FEATURES = FEAT_SOCK_ERROR | FEAT_TCP_SEND | FEAT_POLL_SYNC | FEAT_OPEN_STATUS | FEAT_REOPEN | FEAT_ERR_NOHOST | FEAT_INFO | FEAT_INIT | FEAT_TCP | FEAT_SEND_STATUS
+FEAT_UART_ADDR   = 1 << 20
+FEATURES = FEAT_SOCK_ERROR | FEAT_TCP_SEND | FEAT_POLL_SYNC | FEAT_OPEN_STATUS | FEAT_REOPEN | FEAT_ERR_NOHOST | FEAT_INFO | FEAT_INIT | FEAT_TCP | FEAT_SEND_STATUS | FEAT_UART_ADDR
 
             .fill $a0f4 - *, 0
             .byte 1             ; $a0f4 layout version

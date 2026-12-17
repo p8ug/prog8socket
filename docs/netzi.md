@@ -27,12 +27,27 @@ socket_calypso_hw.netfile_zimodem` before `init()` (see
 [drivers](drivers.md#calypso-commander-x16)).  Other programs can follow
 the same convention: `NET.CFG`'s first word, else `NET.BIN`.
 
+`NET.CFG` can also name the card's UART after the file name:
+`NETZI.BIN $9F80` (hex, upper or lower case).  The driver puts it at
+`$A0F0` before the first call, and NETZI.BIN tries that UART first.  A
+program can set `socket_calypso_hw.uart_addr` instead (it wins over
+`NET.CFG`).
+
 Another program loads it like Calypso's: into any RAM bank at `$A000`,
 calls through the jump table with that bank selected.  It looks for the
-modem the first time it is called (any UART from `$9F60` to `$9FF8`,
-at every speed; a UART without a modem costs about 4 seconds), so the
-first call can take a while.  `net_init` ($A015) tells whether it found
-one.
+modem the first time it is called, so the first call can take a while.
+`net_init` ($A015) tells whether it found one.  The search:
+
+1. the UART at `$A0F0`-`$A0F1`, if the loader put one there, at every
+   speed;
+2. every UART from `$9F60` to `$9FF8` at 115200 and 230400 baud, where
+   NETZI.BIN and the `socket_zimodem` driver leave the modem: about 0.4 s
+   for a UART without the modem;
+3. every UART at every speed: about 4.6 s for a UART without the modem.
+
+On an X16 with four UARTs and the modem on the third (`$9F80`):
+11.1 s before the quick search (2026-12-16), 2.7 s with it, 1.85 s with
+`$9F80` in `NET.CFG`, 7.3 s with a wrong UART there.
 
 ## The file
 
@@ -42,9 +57,10 @@ one.
 | `$A015` | `net_init` (proposed): res (`$04`) 0 when the modem is ready, 1 when there is none; looks again if the first call did not find one |
 | `$A018` | `net_info` (proposed): `$04`-`$05` the address (in this bank) of the modem's identification and speed, ASCII: "Zimodem ESP32 Firmware v4.0.2 230400" |
 | `$A0A0`-`$A0EF` | the library's command buffer (no room for it there) |
-| `$A0F4`-`$A0FD` | the description (proposed, see [drivers](drivers.md#calypso-commander-x16)): layout 1, 4 sockets, `ZIMO`, socket features `$00084E37` |
+| `$A0F0`-`$A0F1` | the modem's UART (proposed, `FEAT_UART_ADDR`): put there by the loader before the first call, 0 (as in the file) to look for it |
+| `$A0F4`-`$A0FD` | the description (proposed, see [drivers](drivers.md#calypso-commander-x16)): layout 1, 4 sockets, `ZIMO`, socket features `$00184E37` |
 | `$A0FE`-`$A0FF` | capability bits `$0001` |
-| `$A100`- | the Prog8 library (`netzi/netzi.p8`): its own jump table, code, variables, the packet slots; ends at about `$BFA1` |
+| `$A100`- | the Prog8 library (`netzi/netzi.p8`): its own jump table, code, variables, the packet slots; ends at `$BFA0` (95 bytes left in the bank) |
 
 Sources: `netzi/netzi_front.asm` (the first page, 64tass),
 `netzi/netzi.p8` (the API on ZiModem, adapted from
@@ -64,7 +80,7 @@ page variables of its own, so `%zpreserved`/`%zpallowed` are not
 needed in a program that uses it.
 
 Socket features: `SOCK_ERROR`, `TCP_SEND`, `POLL_SYNC`, `OPEN_STATUS`,
-`REOPEN`, `ERR_NOHOST`, `INFO`, `INIT`, `TCP`, `SEND_STATUS`.  Not: UDP, half-close,
+`REOPEN`, `ERR_NOHOST`, `INFO`, `INIT`, `TCP`, `SEND_STATUS`, `UART_ADDR`.  Not: UDP, half-close,
 raw, listen, local address.
 
 ## How the API maps onto ZiModem

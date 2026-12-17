@@ -347,6 +347,7 @@ _handshake
     const long FEAT_DBG          = 1 << 17    ; SOCK_DBG
     const long FEAT_SERIAL       = 1 << 18    ; SOCK_SERIAL
     const long FEAT_SEND_STATUS  = 1 << 19    ; proposed: net_send res 1 when not connected
+    const long FEAT_UART_ADDR    = 1 << 20    ; proposed: takes its UART's address (UART_ADDR)
     ; what the capability bits' set 2 stands for (the "full" firmware)
     const long FEAT_SET2 = FEAT_OPEN_STATUS | FEAT_REOPEN | FEAT_HALF_CLOSE | FEAT_UDP_SEND | FEAT_UDP_RECV | FEAT_SEND_STATUS
 
@@ -414,10 +415,20 @@ _handshake
     ; the file load() loaded, 0 if none
     uword loaded_file
 
+    ; The UART of the serial card with ZiModem (NETZI.BIN), $9f60-$9ff8:
+    ; NETZI.BIN tries it first, before it looks at every UART (each one
+    ; without the modem costs time).  0: none given.  Set by the program
+    ; before init(), else by NET.CFG's word that starts with "$", e.g.
+    ; "NETZI.BIN $9F80".  Given only to a net.bin with FEAT_UART_ADDR: it
+    ; goes at UART_ADDR (low byte first) before the first call.
+    uword uart_addr
+    const uword UART_ADDR = $a0f0
+
     ; The file the program (netfile) or NET.CFG names, 0 for neither.
     ; NET.CFG: ASCII (or PETSCII), its first word is the file name, upper
     ; or lower case, "//:" put in front unless it has a ':'.  The rest of
-    ; the line is kept for settings of the implementation (later).
+    ; the line holds settings for the implementation: so far a "$" word,
+    ; the UART's address in hex (uart_addr).
     str config_name = "?" * 40
     sub chosen_file() -> uword {
         if netfile != 0
@@ -442,12 +453,51 @@ _handshake
         }
         if i == first
             return 0                            ; no word: the default search
+        if uart_addr == 0
+            uart_addr = hex_word(&line + i)
         line[i] = 0
         config_name[0] = 0
         if not colon
             void strings.copy("//:", config_name)
         void strings.append(config_name, &line + first)
         return config_name
+    }
+
+    ; the value of the first "$" word in the text (hex digits, upper or
+    ; lower case, ASCII or PETSCII), 0 for none
+    sub hex_word(uword text) -> uword {
+        while @(text) != 0 and @(text) != '$'
+            text++
+        if @(text) == 0
+            return 0
+        uword value = 0
+        repeat {
+            text++
+            ubyte c = @(text)
+            ubyte d
+            if c >= $30 and c <= $39
+                d = c - $30
+            else if c & $40 != 0 and c & $1f >= 1 and c & $1f <= 6
+                d = (c & $1f) + 9               ; A-F: $41, $61 or $c1 on
+            else
+                return value
+            value = value << 4 | d
+        }
+    }
+
+    ; give the net.bin its UART's address (uart_addr), if it takes one
+    ; (FEAT_UART_ADDR) and it is one ($9f60-$9ff8, a multiple of 8, not
+    ; the X16's own $9fb0-$9fbf); before the first call
+    sub give_uart(long features) {
+        if features & FEAT_UART_ADDR == 0 or msb(uart_addr) != $9f
+            return
+        ubyte lo = lsb(uart_addr)
+        if lo < $60 or lo & 7 != 0 or (lo >= $b0 and lo <= $b8)
+            return
+        ubyte old = cx16.getrambank()
+        cx16.rambank(netbank)
+        pokew(UART_ADDR, uart_addr)
+        cx16.rambank(old)
     }
 
     ; load the net.bin in file `name` into $A000 of bank netbank (taking the

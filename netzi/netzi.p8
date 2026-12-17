@@ -134,11 +134,13 @@ netzi {
 
     ubyte[64] line                      ; the last line from the modem
     ubyte line_n
-    str first = "?" * 63                ; the first line of a reply that is not its result
     ; the command being sent (ATC"<63 byte name>:65535"): 80 bytes in the
     ; first page (netzi_front.asm), for lack of room here
     const uword cmd = $a0a0
-    str info = "?" * 63                 ; net_info: "Zimodem ... 230400"
+    ; net_info: "Zimodem ... 230400" (ATI's line, up to 63 bytes, and the
+    ; speed); while it is empty reply() keeps the first line of a reply
+    ; that is not its result there
+    str info = "?" * 71
     uword poll_jiffy                    ; the jiffy net_poll last pulled a packet in
 
     const ubyte R_TIMEOUT = 0
@@ -560,19 +562,29 @@ netzi {
     ; the modem
     ; ------------------------------------------------------------------
 
-    ; the first UART with a ZiModem (at any speed), set up: ATZ (closes
-    ; what an earlier program left open), quiet packets, pull mode, then
-    ; SPEED.  The identification goes into info.
+    ; Find the ZiModem and set it up: ATZ (closes what an earlier program
+    ; left open), quiet packets, pull mode, then SPEED.  The identification
+    ; goes into info.  Looked for first at the UART the loader names (at
+    ; uart_addr), then at every UART at the speeds it is usually left at
+    ; (quick: a UART without a modem costs about 0.4 s), and only then at
+    ; every speed (about 4.6 s a UART).
     sub find_modem() -> bool {
-        info[0] = 0
-        uword at = netzi_uart.find(netzi_uart.SCAN_FIRST)
-        while at != 0 {
-            if try_modem(at)
-                break
-            at = netzi_uart.find(at + 8)
+        uword at = uart_addr
+        if at == 0 or not try_modem(at) {
+            quick = true
+            repeat {
+                at = netzi_uart.find(netzi_uart.SCAN_FIRST)
+                while at != 0 and not try_modem(at)
+                    at = netzi_uart.find(at + 8)
+                if at != 0 or not quick
+                    break
+                quick = false
+            }
         }
-        if at == 0
+        if at == 0 {
+            info[0] = 0                         ; (what a search kept)
             return false
+        }
         if command("ATZ", 120) != R_OK
                 or command("ATE0V1Q0X1S45=0S40=127", 60) != R_OK
                 or command("AT&K3", 60) != R_OK
@@ -580,8 +592,8 @@ netzi {
             return false
         ; with ATF3 the ESP32 leaves its RTS (our CTS) off
         netzi_uart.auto_flow(false)
-        if command("ATI", 60) == R_OK
-            void strings.copy(first, info)
+        info[0] = 0
+        void command("ATI", 60)                 ; (its line goes into info)
         speed = SP_115200
         void set_speed(SPEED)
         void strings.append(info, " ")
@@ -590,7 +602,16 @@ netzi {
         return true
     }
 
-    ; is there a ZiModem at this UART, at any speed?  It is left at 115200.
+    ; The UART the loader names (proposed): its address, put at $A0F0-$A0F1
+    ; before the first call (from the settings in NET.CFG), 0 for none.
+    &uword uart_addr = $a0f0
+    ; find_speed() tries only the speeds the modem is usually left at: on
+    ; for find_modem()'s first search of every UART, and after it found the
+    ; modem in that search (set_speed() only moves it to those speeds)
+    bool quick
+
+    ; is there a ZiModem at this UART (at any speed, or with quick at the
+    ; speeds it is usually left at)?  It is left at 115200.
     sub try_modem(uword at) -> bool {
         if not netzi_uart.init(at, netzi_uart.B115200)
             return false
@@ -620,7 +641,8 @@ netzi {
     }
 
     ; at which speed does the modem answer AT?  Sets speed and the UART;
-    ; false when at none (a UART without a modem costs about 4 seconds)
+    ; false when at none (a UART without a modem costs about 4.6 seconds;
+    ; with quick only 115200 and 230400 are tried, about 0.4 seconds)
     sub find_speed() -> bool {
         ubyte sp
         for sp in search {
@@ -634,6 +656,8 @@ netzi {
                 speed = sp
                 return true
             }
+            if quick and sp == SPEED
+                break                       ; (search: 115200, then SPEED)
         }
         netzi_uart.set_divisor(netzi_uart.B115200)
         speed = SP_115200
@@ -675,9 +699,8 @@ netzi {
 
     ; Read lines until a result: OK, ERROR, CONNECT n, NO CARRIER, BUSY,
     ; NO ANSWER (R_TIMEOUT after `wait` jiffies without one).  The first
-    ; other line is kept in `first`.
+    ; other line goes into info while that is empty.
     sub reply(uword wait) -> ubyte {
-        first[0] = 0
         uword t0 = cbm.RDTIM16()
         repeat {
             uword left = wait - (cbm.RDTIM16() - t0)
@@ -692,8 +715,8 @@ netzi {
                 return R_CONNECT
             if starts("NO CARRIER") or starts("BUSY") or starts("NO ANSWER")
                 return R_NOCARRIER
-            if first[0] == 0 and not starts("AT")
-                void strings.copy(&line, first)
+            if info[0] == 0 and not starts("AT")
+                void strings.copy(&line, info)
         }
     }
 

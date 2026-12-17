@@ -163,10 +163,12 @@ matches the flashed firmware).  Source of
      (e.g. `socket_calypso_hw.netfile_zimodem`, for a menu choice);
   2. `NET.CFG` in the SD card's root directory: plain ASCII, its first
      word names the file (`NETZI.BIN`), upper or lower case.  The machine
-     owner's choice for every program.  The rest of the line is kept for
-     the implementation's settings (later: a static address, a speed).
+     owner's choice for every program.  The rest of the line holds the
+     implementation's settings: so far a word starting with `$`, the
+     address of the ZiModem card's UART in hex (`NETZI.BIN $9F80`, see
+     [NETZI.BIN](netzi.md#using-it)); later perhaps a static address.
      Made from BASIC with
-     `OPEN1,8,2,"//:NET.CFG,S,W":PRINT#1,"NETZI.BIN":CLOSE1`;
+     `OPEN1,8,2,"//:NET.CFG,S,W":PRINT#1,"NETZI.BIN $9F80":CLOSE1`;
   3. `//:net.bin`, then `//:netzi.bin`.  From this default search
      `init()` tries the next file when one does not load or says it
      found no device (`net_init`); a file named by the program or
@@ -201,7 +203,10 @@ matches the flashed firmware).  Source of
   receive, send status).  With `FEAT_SEND_STATUS` (bit 19, proposed:
   `net_send` gives res 1 when the socket is not connected) the driver
   trusts that instead of asking for the socket's status before each
-  send, as it must with the old firmware.  The driver uses 4 sockets whatever the count says (the API
+  send, as it must with the old firmware.  With `FEAT_UART_ADDR` (bit
+  20, proposed) the file takes the address of its UART at `$A0F0`-`$A0F1`
+  before its first call: `init()` puts `socket_calypso_hw.uart_addr`
+  there (set by the program, or from `NET.CFG`).  The driver uses 4 sockets whatever the count says (the API
   promises at least 4).  `driver_info()` shows the description:
   "ZIMO net.bin 4 sockets features $0000c00f caps $0001".
 

@@ -94,14 +94,16 @@ netzi_uart {
     ; the first UART at or after `from` (SCAN_FIRST for all), or 0.  The
     ; next one: find(found + 8).
     sub find(uword from) -> uword {
+        ; every one is at $9fxx: only the low byte counts ($9ff8 + 8 is
+        ; $a000, low byte 0: the end)
         uword keep = base
-        uword at = from
-        while at <= SCAN_LAST {
-            if at < $9fb0 or at > $9fb8 {
-                base = at
+        ubyte at = lsb(from)
+        while at >= lsb(SCAN_FIRST) {
+            if at < $b0 or at > $b8 {
+                base = mkword($9f, at)
                 if detect() {
                     base = keep
-                    return at
+                    return mkword($9f, at)
                 }
             }
             at += 8

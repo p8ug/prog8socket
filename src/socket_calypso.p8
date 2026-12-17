@@ -128,6 +128,7 @@ socket {
         ; (another card: its net_poll needs no SPI handshake, and its
         ; calls may wait on the jiffy clock, so interrupts stay on)
         spi_board = @(impl) == 0 or strings.compare(impl, iso:"CALY") == 0
+        socket_calypso_hw.give_uart(fw_features)
         if fw_features & socket_calypso_hw.FEAT_INIT != 0 {
             ; it finds its hardware (or found it as it was loaded)
             socket_calypso_hw.net_init()
