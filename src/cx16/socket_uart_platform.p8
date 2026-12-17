@@ -227,10 +227,12 @@ _overrun    inc  p8v_overruns
     ; 20 ms for the first byte, stops when none comes for about 2 ms or buf
     ; holds 255.  Returns the count (0: no answer).  The size is parsed here
     ; (about 150 cycles: the FIFO's 16 bytes last 1400 at 921600 baud).
+    ; The wait for room to send comes first, interrupts still on, and ends
+    ; after about 0.1 s (counted in stalls, returns 0): a UART that stopped
+    ; sending must not freeze the X16 with interrupts off.  (Not expected:
+    ; the driver has auto_flow(false), so CTS does not hold it back.)
     asmsub xon_answer(uword buf @R0) clobbers(A, X) -> ubyte @Y {
         %asm {{
-            php
-            sei
             lda  p8v_base           ; R1 = the line status register
             clc
             adc  #5
@@ -238,9 +240,21 @@ _overrun    inc  p8v_overruns
             lda  p8v_base+1
             adc  #0
             sta  cx16.r1+1
+            ldx  #0                 ; 65536 polls (~0.1 s at 8 MHz)
+            ldy  #0
 -           lda  (cx16.r1)          ; room to send?
             and  #%00100000
-            beq  -
+            bne  _room
+            dey
+            bne  -
+            dex
+            bne  -
+            inc  p8v_stalls         ; none (Y = 0: no answer)
+            bne  +
+            inc  p8v_stalls+1
++           rts
+_room       php
+            sei
             lda  #$11               ; XON
             sta  (p8v_base)
             ldy  #0

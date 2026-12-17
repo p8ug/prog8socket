@@ -186,14 +186,16 @@ socket {
     ; without a modem costs about 4 seconds).
     sub find_speed() -> bool {
         ubyte sp
+        bool flush = true
         for sp in zm_search {
             socket_uart.set_divisor(zm_divisors[sp])
             ; slow speeds: AT and OK take 100 ms each at 300 baud
             ubyte wait = 8
             if sp <= SP_4800
                 wait = 30
-            if sp >= SP_115200
-                nuls()
+            ; (after a stall no more: the UART is not sending)
+            if flush and sp >= SP_115200
+                flush = nuls()
             socket_uart.put(3)
             drain(wait / 2)
             if command(iso:"AT", wait) == R_OK {
@@ -709,7 +711,8 @@ socket {
     ; wrong: let it finish, throw away what it said, until AT gives OK.
     sub resync() {
         zm_resyncs++
-        nuls()
+        if not nuls()
+            return                          ; the UART is not sending
         repeat 3 {
             drain(20)
             if command(iso:"AT", 30) == R_OK
@@ -724,9 +727,16 @@ socket {
     ; OK or ERROR then, to be thrown away), and the command line ignores
     ; them.  find_speed() sends them only at the speeds a program leaves
     ; the modem at (115200 and up): 256 bytes take 8.5 s at 300.
-    sub nuls() {
-        repeat MAX_SEND
+    ; False at the first stall (put() had no room for about a second): the
+    ; rest would stall too, over 4 minutes for all of them.
+    sub nuls() -> bool {
+        uword before = socket_uart.stalls
+        repeat MAX_SEND {
             socket_uart.put(0)
+            if socket_uart.stalls != before
+                return false
+        }
+        return true
     }
 
     sub send_line(uword s) {

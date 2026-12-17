@@ -311,8 +311,8 @@ netzi {
         ; command line), or bytes were lost: get back in step, and hang up
         ; (its server may have got the NULs as data)
         resync()
-        gone(s)
         hang_up(s)
+        gone(s)
     }
 
     sub net_recv() {
@@ -426,8 +426,12 @@ netzi {
         }
     }
 
-    ; a send failed: the connection is gone (reset, as far as we know)
+    ; a send failed: the connection is gone (reset, as far as we know).
+    ; Sets net_send()'s result too, so call it last: sending changes
+    ; cx16.r0-r3, which is where the result is.
     sub gone(ubyte s) {
+        @($04) = 1
+        zp05 = 0
         closed[s] = true
         err[s] = ST_REFUSED
     }
@@ -672,14 +676,16 @@ netzi {
     ; with quick only 115200 and 230400 are tried, about 0.4 seconds)
     sub find_speed() -> bool {
         ubyte sp
+        bool flush = true
         for sp in search {
             netzi_uart.set_divisor(divisors[sp])
             ubyte wait = 8
             if sp <= SP_4800
                 wait = 30
-            if sp >= SP_115200
-                nuls()
-            netzi_uart.put(3)
+            ; (after a stall no more: the UART is not sending)
+            if flush and sp >= SP_115200
+                flush = nuls()
+            void netzi_uart.put(3)
             drain(wait / 2)
             if command("AT", wait) == R_OK {
                 speed = sp
@@ -705,12 +711,13 @@ netzi {
     ; back in step with the modem's command line after something went
     ; wrong: let it finish, throw away what it said, until AT gives OK
     sub resync() {
-        nuls()
+        if not nuls()
+            return                          ; the UART is not sending
         repeat 3 {
             drain(20)
             if command("AT", 30) == R_OK
                 return
-            netzi_uart.put(3)
+            void netzi_uart.put(3)
         }
     }
 
@@ -720,17 +727,22 @@ netzi {
     ; OK or ERROR then, to be thrown away), and the command line ignores
     ; them.  find_speed() sends them only at the speeds a program leaves
     ; the modem at (115200 and up): 256 bytes take 8.5 s at 300.
-    sub nuls() {
-        repeat MAX_SEND
-            netzi_uart.put(0)
+    ; False at the first stall (no room to send for about a second): the
+    ; rest would stall too, over 4 minutes for all of them.
+    sub nuls() -> bool {
+        repeat MAX_SEND {
+            if not netzi_uart.put(0)
+                return false
+        }
+        return true
     }
 
     sub send_line(uword text) {
         while @(text) != 0 {
-            netzi_uart.put(@(text))
+            void netzi_uart.put(@(text))
             text++
         }
-        netzi_uart.put(13)
+        void netzi_uart.put(13)
     }
 
     sub command(uword text, uword wait) -> ubyte {
