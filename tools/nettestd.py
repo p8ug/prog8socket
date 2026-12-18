@@ -353,7 +353,7 @@ class Server:
 
     def print_summary(self):
         print("=" * 60, flush=True)
-        print(f"C64 test run finished: {self.done_summary}", flush=True)
+        print(f"test run finished: {self.done_summary}", flush=True)
         print(f"server: {self.conn_id} connections, at most {self.open_max} open at once, "
               f"{self.open_now} open now", flush=True)
         for r in self.results:
