@@ -12,6 +12,7 @@ The library's files, all in `src/`:
 | `socket_loader.p8` | `socket_loader` | Loads `net.bin` (X16) |
 | `socket_zimodem.p8` | `socket` | The ZiModem driver (X16 serial / WiFi card) |
 | `socket_wic64.p8` | `socket` | The WiC64 driver (C64 user port, also VICE) |
+| `socket_meatloaf.p8` | `socket` | The Meatloaf driver (C64 IEC bus, FujiNet's "N:" device) |
 | `socket_megaip.p8` | `socket` | The MEGA65 driver (its Ethernet, with mega-ip; also Xemu) |
 | `socket_rp6502.p8` | `socket` | The Picocomputer 6502 driver (the RIA W's modems; p8c only) |
 | `cx16/socket_uart_platform.p8` | `socket_uart` | The X16 serial card's UART, used by the ZiModem driver |
@@ -33,6 +34,7 @@ the Calypso when there is one and the serial card otherwise.
 | X16 | Calypso board | `socket_calypso` |
 | X16 | Serial / WiFi card with ZiModem | `socket_zimodem` |
 | C64 | WiC64 (user port), also emulated by VICE | `socket_wic64` |
+| C64 | Meatloaf on the IEC bus (device 16) | `socket_meatloaf` |
 | MEGA65 | Its Ethernet, with mega-ip (`ETHML.BIN`), also emulated by Xemu | `socket_megaip` |
 | RP6502 | Wi-Fi of a Pi Pico 2 W as the RIA (p8c only) | `socket_rp6502` |
 
@@ -66,8 +68,9 @@ for.  To use another one:
 
   The `*cx16zi.prg` builds of this repository do this
   (`demo/cx16zi/socket_platform.p8`, `PCCARGSCX16ZI` in the `Makefile`),
-  and the `*c64wic.prg` builds for the WiC64 (`demo/c64wic/`,
-  `PCCARGSC64WIC`).
+  the `*c64wic.prg` builds for the WiC64 (`demo/c64wic/`,
+  `PCCARGSC64WIC`), and the `*c64ml.prg` builds for Meatloaf
+  (`demo/c64ml/`, `PCCARGSC64ML`).
   With p8lib, `socket_platform` is `replaceable` (like `socket_features`),
   so the project may have its own; put its directory under the target in
   the project's `p8lib.toml`, and `p8lib srcdirs -target cx16 -own` puts
@@ -83,7 +86,7 @@ for.  To use another one:
   `src/c64/socket_platform.p8` or `src/c128/socket_platform.p8`): the UCI
   driver uses it, and the program does not compile without it, also with
   `socket_features.TRACK_SOCKETS` off.  The X16's needs only the import,
-  and so does one for the WiC64 (it has no `TRACK_ADDR`).
+  and so does one for the WiC64 or Meatloaf (they have no `TRACK_ADDR`).
 
 The C128 has only the UCI driver.  A SwiftLink style serial port under
 the ZiModem driver is planned ([serial design](serial-design.md)).
@@ -425,6 +428,65 @@ connections, half-close, listen).  About 9.6 KB/s down, 14 KB/s up,
 6.7 KB/s both ways.  A 5 minute soak: 2192 cycles, none failed (137 ms
 each).  They run with `make run-vice-nettest` and `make run-vice-soak`
 ([demos](demos.md#running-in-vice)).
+
+## Meatloaf: C64 IEC bus
+
+For [Meatloaf](https://github.com/idolpx/meatloaf)'s network
+device on the C64's IEC (serial) bus: FujiNet's "N:" device, through
+the KERNAL's serial bus calls.  Built in place of the UCI in the
+`*c64ml.prg` builds (`demo/c64ml/socket_platform.p8`).  Tested on a C64
+Ultimate at 1 MHz, with Meatloaf's firmware of 2026-12-18.
+
+- **The device:** IEC device 16 (`DEVICE`), its secondary addresses are
+  the connections.  `OPEN lfn,16,ch,"tcp://host:port"` connects (the
+  device looks a name up), `CLOSE` closes; the data goes through the
+  channel itself (`CHKOUT`/`CHROUT`, `CHKIN`/`CHRIN`).  The driver uses
+  channels 2-5 (4 connections) and the KERNAL's logical files 100-104,
+  out of the way of a program's own.  The URL and the commands are
+  PETSCII (the device converts them).  TCP only: no UDP, no `listen()`,
+  no half-close yet (the device has `udp://` and a TCP server).
+- **Status:** `statusb,<ch>` to channel 15, then 4 bytes back from
+  channel 15: bytes waiting (low byte first), connected, error (1 none,
+  136 end of file).  A channel without a connection answers one byte
+  with ST `$42`.
+- **Reads:** `recv()` reads until the byte with EOI (the last one
+  waiting); with nothing waiting the device times out at once.  The
+  status's count is not used for reading: the device's IEC layer
+  (`IECFileDevice`) reads 2 bytes ahead into a buffer of its own that
+  the count leaves out, and a driver that read only the count lost 1 or
+  2 bytes at the end of a transfer.  Only a `recv()` that gets nothing
+  asks for the status, to tell the end from "nothing yet".  `send()`
+  asks for it first (the device takes bytes for a connection that is
+  gone).
+- **Connect:** the device connects during the `OPEN`, and the bus waits
+  for it.  A connect that fails leaves no connection on the channel,
+  and the device's message is "file not found" whatever the reason: the
+  driver says `ECONNREFUSED` for a dotted address and `EHOSTUNREACH`
+  for a name.  A refused connect takes about 0.1 s, a name that is not
+  found about 9 s.
+- **The clock:** the KERNAL's serial routines keep interrupts off during
+  each handshake, and the KERNAL's jiffy clock fell to a third of real
+  time in nettest.  `init()` switches the library's clock to CIA 2's
+  timers (`socket_clock.use_cia()`, `src/c64/socket_clock_platform.p8`):
+  no RS-232 through the KERNAL with this driver.
+- The device keeps its channels across programs: `init()` closes the
+  driver's channels.
+
+**A firmware bug** (`lib/network-protocol/TCP.cpp`): data that arrived
+just before the peer closed is lost.  `fnTcpClient::available()` moves
+the bytes from the socket into its own buffer; `connected()` then peeks
+the empty socket, sees the FIN and says disconnected; and
+`NetworkProtocolTCP::read()` refuses to read when not connected, so the
+bytes in the buffer never reach the C64 (the console shows
+`NetworkProtocolTCP::read(9)` over and over).  Every reply of a server
+that sends and closes (an HTTP reply with `Connection: close`) loses its
+end.  The fix: read while `connected()` or `available()`.
+
+nettest (2026-12-19): 18 pass, 6 fail, 13 skip.  The six fail with the
+bug: source 8k, peer close, half-close, no data (its "BYE"), long lines
+and bench down 32k each lose what came before the server's close.
+About 3.2 KB/s down, 1.9 KB/s up, 2.2 KB/s both ways at 1 MHz.
+`make run-ml-nettest` runs it ([demos](demos.md#meatloaf-on-the-c64-ultimate)).
 
 ## mega-ip: MEGA65 Ethernet
 

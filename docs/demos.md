@@ -139,6 +139,24 @@ make run-xemu-soak SOAK_MINUTES=5 ...
 network without DHCP; leave it out for DHCP.  `XEMU_TAP` names the TAP device (`tap0`).  `build/xemu.log`
 gets Xemu's output.
 
+## Meatloaf on the C64 Ultimate
+
+`build/nettestc64ml.prg` and `build/soakc64ml.prg` are nettest and soak
+with the Meatloaf driver (device 16 on the IEC bus).  They run on a C64
+Ultimate with Meatloaf on its IEC port, uploaded through the REST API:
+
+```
+C64U_HOST=192.168.1.64 make run-ml-nettest
+C64U_HOST=192.168.1.64 make run-ml-soak SOAK_MINUTES=10
+```
+
+Their file log (`demo/c64ml/filelog_platform.p8`) is a second
+connection to the server through the Ultimate's UCI: every test's name,
+its steps and the driver's stats arrive as `[c64]` lines in the server's
+log, also when the Meatloaf connection under test is what fails.
+Meatloaf's own console (its USB serial port, 2000000 baud) shows each
+`OPEN`, command and read from the device's side.
+
 ## Running on a C64 Ultimate
 
 The scripts upload through the Ultimate's REST API when `C64U_HOST` is

@@ -28,10 +28,8 @@ filelog {
     sub start(str filename) -> bool {
         active = false
         void strings.copy(filename, name)
-        diskio.delete(name)
-        if not diskio.f_open_w(name)
+        if not filelog_platform.start(name)
             return false
-        diskio.f_close_w()
         active = true
         return true
     }
