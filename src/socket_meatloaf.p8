@@ -437,12 +437,19 @@ socket {
     ; device did not answer.
     sub status(ubyte c) -> bool {
         ml_status_calls++
-        if not command(iso:"statusb,", FIRST_CHANNEL + c)
-            return false
-        read_status()
-        if st_kernal & ST_NO_DEVICE != 0 {
-            ml_bus_errors++
-            return false
+        ; a short answer is either a channel with no protocol, which
+        ; answers the same again, or a reply cut short on a busy bus: ask
+        ; again before believing it
+        repeat 3 {
+            if not command(iso:"statusb,", FIRST_CHANNEL + c)
+                return false
+            read_status()
+            if st_kernal & ST_NO_DEVICE != 0 {
+                ml_bus_errors++
+                return false
+            }
+            if st_valid
+                break
         }
         if st_valid
             ch_avail[c] = mkword(st_bytes[1], st_bytes[0])
