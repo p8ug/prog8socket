@@ -157,6 +157,20 @@ log, also when the Meatloaf connection under test is what fails.
 Meatloaf's own console (its USB serial port, 2000000 baud) shows each
 `OPEN`, command and read from the device's side.
 
+`make run-ml-drive-soak` is the same soak with Meatloaf's drive 9 used in
+the middle of each echo and source connection, while the reply is still
+unread (`build/soakc64mld.prg`, `demo/c64mld/soak_hook.p8`): in turn it
+reads a 300 byte file from the drive and compares it, and reads the
+drive's status.  It goes to the drive's root directory (`CD//`, which
+the drive saves), scratches the file `SOAKREF` and writes it there at
+the start.  The
+result lines get ` drv <operations> drvfail <failed>`.
+
+`make run-ml-drive11-soak` does that with the Ultimate's own IEC drive,
+11, in place of drive 9 (`build/soakc64mld11.prg`,
+`demo/c64mld11/soak_drive.p8`): a device on the bus that is not
+Meatloaf.  `SOAKREF` goes to that drive's partition 2.
+
 ## Running on a C64 Ultimate
 
 The scripts upload through the Ultimate's REST API when `C64U_HOST` is
@@ -181,6 +195,15 @@ seconds yt-dlp takes to start are not lost.  yt-dlp needs a format that
 plays from a pipe (an MP4 with its index at the start, like YouTube's
 format 18, which `-o -` picks).  When streamd stops before the video ends
 (`--frames`), yt-dlp ends with "Broken pipe".
+
+streamd sends a video at the frame rate the C64 keeps up with, at most
+`--vfps`, and leaves the other frames out evenly (every third of 30 at
+20 fps).  It looks each second at whether the C64 held it back, and
+goes down to just under what it took or up a little.  So one `--vfps`
+does for every C64 and mode: a C64 Ultimate at 64 MHz settles near
+20 fps in multicolor and keeps 30 in text.  `--adapt 0` sends every frame
+it can as before (in bursts when the C64 falls behind); `--fps` fixes the
+rate.  The `sent` line reports the rate at the end and the lowest one.
 
 By hand, through the Ultimate's REST API (`C64U_HOST` is its address):
 

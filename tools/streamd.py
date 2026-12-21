@@ -57,6 +57,14 @@ Protocol (TCP, default port 6465):
   frames do not wait in the Ultimate's large TCP buffer (seconds of them
   otherwise): the server's clock then tells where the C64 is.
 
+  Frame rate (a video with --realtime, version 3): the server sends at the
+  rate the C64 keeps up with, at most --vfps, evenly, so the frames it
+  leaves out are spread out (every third at 20 of 30) and not taken in
+  bursts while it waits for the C64.  Each second it looks at whether the
+  C64 held it back: if so the rate goes just below what the C64 took,
+  if not it goes up a little.  A slower or faster C64, or another mode,
+  needs no other --vfps; --adapt 0 turns it off, --fps fixes a rate.
+
   The audio is sent by the clock, not per frame: each frame carries the
   samples due since the last one, kept --audio-lead ms ahead (the C64's
   buffer, so audio and video stay in step).  With audio the END block also
@@ -430,6 +438,53 @@ class AudioSource:
             self.proc.wait()
 
 
+class Pacer:
+    """The frame rate the C64 keeps up with: each second, down to just
+    below what it took when it held the server back (waits for its
+    answers), up a little when it did not."""
+
+    WAITED = 0.010          # a wait for the C64's answers longer than this held us back
+
+    def __init__(self, top):
+        self.top = top
+        self.rate = top
+        self.lowest = top
+        self.start = None
+        self.frames = 0
+        self.held = 0
+        self.next = None
+
+    async def pace(self):
+        """Wait for the next frame's time at the current rate."""
+        now = time.monotonic()
+        if self.next is not None and self.next > now:
+            await asyncio.sleep(self.next - now)
+            now = self.next
+        self.next = now + 1 / self.rate
+
+    def sent(self, waited):
+        """A frame went out after waiting this long for the C64's answers."""
+        now = time.monotonic()
+        if self.start is None:
+            self.start = now
+        self.frames += 1
+        if waited > self.WAITED:
+            self.held += 1
+        span = now - self.start
+        if span < 1.0:
+            return
+        took = self.frames / span
+        if self.held >= 2:
+            self.rate = max(1.0, min(self.rate, took) * 0.95)
+        elif self.held == 0:
+            self.rate = min(self.top, self.rate * 1.05 + 0.25)
+        self.lowest = min(self.lowest, self.rate)
+        self.start, self.frames, self.held = now, 0, 0
+
+    def summary(self):
+        return f", frame rate {self.rate:.1f} fps at the end (lowest {self.lowest:.1f}, most {self.top:g})"
+
+
 def sid_regs(t: int) -> bytes:
     """A slow triangle wave sweep on voice 1."""
     freq = int(3000 + 2000 * math.sin(t / 25))
@@ -551,8 +606,13 @@ class Streamer:
         waits = []              # (waiting for the C64's answers, getting the frame)
         total = a.frames + a.warmup if a.frames else 0
         stopped = None          # the C64's STATS line when it stopped the stream
+        pacer = None
+        if video and a.realtime and a.adapt and not a.fps and version == 3 and a.credits:
+            pacer = Pacer(a.vfps)
         try:
             while total == 0 or t < total:
+                if pacer:
+                    await pacer.pace()
                 tn = time.monotonic()
                 parts = await source.next(t)
                 tn = time.monotonic() - tn
@@ -585,8 +645,11 @@ class Streamer:
                     if stopped is not None:
                         self.log("the C64 stopped the stream")
                         break
+                waited = time.monotonic() - tw
+                if pacer:
+                    pacer.sent(waited)
                 if t >= a.warmup:
-                    waits.append((time.monotonic() - tw, tn))
+                    waits.append((waited, tn))
                 frame = control(t, f, border, bg, sid) + b"".join(parts)
                 if audio:
                     frame = audio.chunk(getattr(source, "start", None) or t0) + frame
@@ -615,6 +678,7 @@ class Streamer:
             await writer.drain()
         sent = time.monotonic() - t0
         self.log(f"sent {t} frames ({a.warmup} warm-up) in {sent:.2f}s{source.summary()}"
+                 + (pacer.summary() if pacer else "")
                  + (f", audio {audio.sent} samples ({audio.sent / rate:.2f}s)" if audio else ""))
         if gaps:
             gaps.sort()
@@ -665,6 +729,8 @@ async def main():
     v.add_argument("--loop", action="store_true", help="repeat the video file")
     v.add_argument("--vfps", type=float, default=30, help="video frame rate")
     v.add_argument("--realtime", type=int, default=1, help="1: drop frames to keep the video's speed")
+    v.add_argument("--adapt", type=int, default=1,
+                   help="1: send at the frame rate the C64 keeps up with, at most --vfps (with --realtime)")
     ap.add_argument("--mode", choices=["text", "hires", "multi"], default="text",
                     help="text (PETSCII), hires (320x200 bitmap) or multi (160x200 multicolor bitmap)")
     v.add_argument("--dither", type=float, default=16, help="hires/multi: ordered dither strength (0 = off)")
