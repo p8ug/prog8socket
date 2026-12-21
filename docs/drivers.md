@@ -386,9 +386,24 @@ firmware 2.x (the "R" command protocol), and for VICE's emulation of it
   a time with a handshake (PC2 one way, FLAG2 in `$DD0D` the other).
   The transfer code follows the
   [wic64-library](https://github.com/WiC64-Team/wic64-library).  Reading
-  `$DD0D` acknowledges CIA 2's interrupts: do not use the KERNAL's RS-232
-  routines (NMIs) with this driver.  Interrupts stay on during a
-  transfer (the wic64-library turns them off).
+  `$DD0D` acknowledges CIA 2's interrupts, and clears FLAG2 with them: do
+  not use the KERNAL's RS-232 routines (NMIs) with this driver.
+  Interrupts stay on during a transfer (the wic64-library turns them
+  off).  A program's own interrupt routine that reads `$DD0D` (a CIA 2
+  timer: `demo/stream.p8`'s audio NMI) must OR what it read into
+  `socket.cia2_icr`, where the driver looks for FLAG2 too:
+
+      lda  $dd0d                      ; acknowledge the timer
+      and  #$10                       ; FLAG2: the WiC64's handshake
+      ora  p8b_socket.p8v_cia2_icr
+      sta  p8b_socket.p8v_cia2_icr
+
+  Without it a handshake that comes just before the interrupt is lost,
+  and the transfer times out (`recv()` fails with `ETIMEDOUT`): the
+  stream demo with sound stopped after 5-15 seconds in VICE, also on
+  the SuperCPU (`xscpu64`), and would on a C64.  With it 100 frames with
+  sound came through on both (1.6 fps and 4 kHz at 1 MHz, 5.6 fps and
+  8 kHz on the SuperCPU; 7.9 fps there without sound).
 - **Reads:** `TCP_READ` returns what has arrived and cannot be asked for
   less: up to 8192 bytes on the firmware, 240 in VICE.  When it fits,
   `recv()` takes it straight into the caller's buffer; otherwise into

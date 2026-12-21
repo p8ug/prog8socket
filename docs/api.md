@@ -14,6 +14,7 @@ namespace whatever the driver.
 | `SOCKET_ERROR` (`$ffff`) | returned by the `uword` functions on failure |
 | `errno` | why the last call failed; `strerror(errno)` is the text |
 | `timeout` | jiffies (1/60 s) the waiting helpers wait without progress; default `5 * 60` |
+| `cia2_icr` | C64: CIA 2's interrupt flags (`$DD0D`) that the program's own interrupt routine read, ORed in; the WiC64 driver's handshake is one of them ([drivers](drivers.md#wic64-c64-user-port)) |
 | `jiffies() -> uword` | The clock of the timeouts: the KERNAL's jiffy clock, on the MEGA65 a count of frames (its KERNAL has no jiffy clock) |
 | `MAX_CONNECTIONS` | connections the hardware can have open at once (at most `MAX_SOCKETS`): 8 on the Ultimate, 4 on the Calypso |
 | `MAX_SEND`, `MAX_RECV` | the most one `send()` / `recv()` moves (driver dependent, see [drivers](drivers.md)).  A buffer passed to `recv()` with size `MAX_RECV` must hold `MAX_RECV` bytes: size buffers with it, e.g. `memory("rxbuf", socket.MAX_RECV, 0)` |

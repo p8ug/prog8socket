@@ -131,6 +131,15 @@ socket {
     ; jiffies the waiting helpers wait without progress
     uword timeout = 5 * 60
 
+    ; The C64's CIA 2 interrupt flags ($DD0D) that the program's own
+    ; interrupt routine read.  Reading $DD0D clears all its flags, and the
+    ; WiC64 driver waits for one of them (FLAG, bit 4, its handshake): a
+    ; program whose NMI or IRQ reads $DD0D (a CIA 2 timer) ORs what it read
+    ; into this, or a handshake that comes just before the interrupt is
+    ; lost and the driver's transfer times out.  The other drivers do not
+    ; use it.
+    ubyte @shared cia2_icr
+
     ; The clock of the timeouts, in jiffies: the target's own
     ; (socket_clock_platform.p8 in its directory)
     sub jiffies() -> uword {

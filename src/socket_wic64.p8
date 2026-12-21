@@ -455,10 +455,14 @@ socket {
     ; ------------------------------------------------------------------
 
     ; start a transfer: FLAG2 cleared, PA2 an output.  Interrupts stay
-    ; on (the wic64-library turns them off): CIA 2's are not enabled, so
-    ; nothing else reads $DD0D, and the jiffy clock keeps going.
+    ; on (the wic64-library turns them off), so the jiffy clock keeps
+    ; going.  A program's interrupt routine that reads $DD0D (a CIA 2
+    ; timer) clears FLAG2 too: it passes it on in socket.cia2_icr, which
+    ; wic_wait() looks at as well.
     asmsub wic_begin() clobbers(A) {
         %asm {{
+            lda  #0
+            sta  p8b_socket.p8v_cia2_icr
             lda  $dd0d
             lda  $dd02
             ora  #$04
@@ -501,26 +505,32 @@ socket {
         %asm {{
             lda  #0
             sta  $dd03
+            sta  p8b_socket.p8v_cia2_icr
             lda  $dd0d
             rts
         }}
     }
 
     ; Wait for the WiC64's handshake (FLAG2), about wic_wait_secs seconds
-    ; at most (a loop of 15 cycles, 65536 times per second at 1 MHz).
-    ; Carry clear on a timeout.  Leaves X and Y alone.
+    ; at most (a loop of 20 cycles, 65536 times in 1.3 s at 1 MHz).  The
+    ; flag is in $DD0D, or in socket.cia2_icr when the program's interrupt
+    ; routine read $DD0D first.  The WiC64 waits for the C64 after each
+    ; handshake, so there is never a second one to keep apart.  Carry
+    ; clear on a timeout.  Leaves X and Y alone.
     asmsub wic_wait() clobbers(A) -> bool @Pc {
         %asm {{
-            lda  #$10
-            bit  $dd0d
+            lda  $dd0d
+            ora  p8b_socket.p8v_cia2_icr
+            and  #$10
             bne  _ok
             lda  p8v_wic_wait_secs
             sta  P8ZP_SCRATCH_B1
             lda  #0
             sta  P8ZP_SCRATCH_W1
             sta  P8ZP_SCRATCH_W1+1
-            lda  #$10
--           bit  $dd0d
+-           lda  $dd0d
+            ora  p8b_socket.p8v_cia2_icr
+            and  #$10
             bne  _ok
             dec  P8ZP_SCRATCH_W1
             bne  -
@@ -530,7 +540,9 @@ socket {
             bne  -
             clc
             rts
-_ok         sec
+_ok         lda  #0
+            sta  p8b_socket.p8v_cia2_icr
+            sec
             rts
         }}
     }

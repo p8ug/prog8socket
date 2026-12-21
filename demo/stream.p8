@@ -539,6 +539,9 @@ _low        and  #$0f                       ; then the low one, and the next byt
             lda  #>p8c_RING
             sta  p8v_audio_rd+1
 _ack        lda  $dd0d                      ; acknowledge the timer
+            and  #$10                       ; and pass the WiC64's handshake on
+            ora  p8b_socket.p8v_cia2_icr    ; (the read cleared it)
+            sta  p8b_socket.p8v_cia2_icr
             pla
             tay
             pla
