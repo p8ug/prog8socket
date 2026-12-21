@@ -49,6 +49,10 @@ PCCARGSCX16ZI=-srcdirs build/gen:demo:demo/cx16zi:demo/cx16:src:src/cx16 -asmlis
 PCCARGSC64WIC=-srcdirs build/gen:demo:demo/c64wic:demo/c64:src:src/c64 -asmlist -target c64
 # the C64 with Meatloaf's network device (IEC 16) in place of the Ultimate's UCI
 PCCARGSC64ML=-srcdirs build/gen:demo:demo/c64ml:demo/c64:src:src/c64 -asmlist -target c64
+# with demo/c64mld's soak_hook (a drive on the same bus) before demo's
+PCCARGSC64MLD=-srcdirs build/gen:demo/c64mld:demo:demo/c64ml:demo/c64:src:src/c64 -asmlist -target c64
+# and with demo/c64mld11's soak_drive: the Ultimate's drive 11
+PCCARGSC64MLD11=-srcdirs build/gen:demo/c64mld11:demo/c64mld:demo:demo/c64ml:demo/c64:src:src/c64 -asmlist -target c64
 # the MEGA65: its Ethernet with mega-ip (ETHML.BIN, built for bank 1, ML only).  build/genm65 holds a
 # socket_features.p8 with the static address of M65_ADDRESS
 PCCARGSM65=-srcdirs build/genm65:build/gen:demo:demo/mega65:src:src/mega65 -asmlist -target mega65
@@ -70,7 +74,7 @@ SERVER ?= $(shell ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2
 PORT ?= 6464
 CONFIG	= build/gen/nettest_config.p8
 
-PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg build/nettestc64wic.prg build/soakc64wic.prg build/nettestc64ml.prg build/soakc64ml.prg
+PROGSC64  = build/xmemtestc64.prg build/ovltestc64.prg build/mainc64.prg build/nkc64.prg build/nettestc64.prg build/ntpc64.prg build/netbenchc64.prg build/streamc64.prg build/soakc64.prg build/bigreadc64.prg build/nettestc64wic.prg build/soakc64wic.prg build/nettestc64ml.prg build/soakc64ml.prg build/soakc64mld.prg build/soakc64mld11.prg
 PROGSCX16 = build/maincx16.prg build/nkcx16.prg build/nettestcx16.prg build/ntpcx16.prg build/netbenchcx16.prg build/soakcx16.prg build/ziprobecx16.prg build/zibaudcx16.prg build/trailreadcx16.prg build/nettestcx16zi.prg build/soakcx16zi.prg
 PROGSM65 = build/nettestm65.prg build/soakm65.prg build/netbenchm65.prg build/streamm65.prg
 PROGSRP = build/nettestrp.rp6502 build/mainrp.rp6502 build/soakrp.rp6502 build/netbenchrp.rp6502
@@ -85,7 +89,7 @@ SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
 SRCSM65 = $(COMMONSRCS) $(wildcard src/mega65/*.p8 demo/mega65/*.p8) $(CONFIG) $(M65FEATURES)
 SRCSRP  = $(COMMONSRCS) $(wildcard src/rp6502/*.p8 demo/rp6502/*.p8) $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-ml-nettest run-ml-soak run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-rp6502-soak run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-ml-nettest run-ml-soak run-ml-drive-soak run-ml-drive11-soak run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-rp6502-soak run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -112,6 +116,12 @@ build/%c64wic.prg: demo/%.p8 $(SRCSC64) $(wildcard demo/c64wic/*.p8) | build
 
 build/%c64ml.prg: demo/%.p8 $(SRCSC64) $(wildcard demo/c64ml/*.p8) | build
 	$(PCC) $(PCCARGSC64ML) -o $@ $<
+
+build/%c64mld.prg: demo/%.p8 $(SRCSC64) $(wildcard demo/c64ml/*.p8 demo/c64mld/*.p8) | build
+	$(PCC) $(PCCARGSC64MLD) -o $@ $<
+
+build/%c64mld11.prg: demo/%.p8 $(SRCSC64) $(wildcard demo/c64ml/*.p8 demo/c64mld/*.p8 demo/c64mld11/*.p8) | build
+	$(PCC) $(PCCARGSC64MLD11) -o $@ $<
 
 build/%m65.prg: demo/%.p8 $(SRCSM65) | build
 	$(PCC) $(PCCARGSM65) -o $@ $<
@@ -226,6 +236,18 @@ run-ml-nettest: build/nettestc64ml.prg
 run-ml-soak: build/soakc64ml.prg
 	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
 		tools/c64u_nettest.sh build/soakc64ml.prg --soak-minutes $(SOAK_MINUTES)
+
+# the same soak, using Meatloaf's drive 9 in the middle of each connection
+# (demo/c64mld/soak_hook.p8: it writes the file SOAKREF to the drive's root)
+run-ml-drive-soak: build/soakc64mld.prg
+	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
+		tools/c64u_nettest.sh build/soakc64mld.prg --soak-minutes $(SOAK_MINUTES)
+
+# and with the Ultimate's own IEC drive 11 in place of Meatloaf's drive 9
+# (demo/c64mld11/soak_drive.p8: SOAKREF goes to the drive's partition 2)
+run-ml-drive11-soak: build/soakc64mld11.prg
+	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
+		tools/c64u_nettest.sh build/soakc64mld11.prg --soak-minutes $(SOAK_MINUTES)
 
 # the socket tests in VICE with an emulated WiC64 (tools/vice_nettest.sh;
 # VICE_X64SC=path picks the x64sc)

@@ -486,21 +486,70 @@ Ultimate at 1 MHz, with Meatloaf's firmware of 2026-12-18.
   no RS-232 through the KERNAL with this driver.
 - The device keeps its channels across programs: `init()` closes the
   driver's channels.
+- **Short status replies:** on a busy bus a status reply sometimes
+  comes back short, which looks like a channel without a connection.
+  `status()` asks up to 3 times before it believes one: without that a
+  5-minute soak had 12 more failures (send "not connected", connect
+  "refused", "reset").
 
-**A firmware bug** (`lib/network-protocol/TCP.cpp`): data that arrived
-just before the peer closed is lost.  `fnTcpClient::available()` moves
-the bytes from the socket into its own buffer; `connected()` then peeks
-the empty socket, sees the FIN and says disconnected; and
-`NetworkProtocolTCP::read()` refuses to read when not connected, so the
-bytes in the buffer never reach the C64 (the console shows
-`NetworkProtocolTCP::read(9)` over and over).  Every reply of a server
-that sends and closes (an HTTP reply with `Connection: close`) loses its
-end.  The fix: read while `connected()` or `available()`.
+**Firmware bugs**, to report to Meatloaf:
 
-nettest (2026-12-19): 18 pass, 6 fail, 13 skip.  The six fail with the
-bug: source 8k, peer close, half-close, no data (its "BYE"), long lines
-and bench down 32k each lose what came before the server's close.
-About 3.2 KB/s down, 1.9 KB/s up, 2.2 KB/s both ways at 1 MHz.
+1. **Data that arrived just before the peer closed is lost**
+   (`lib/network-protocol/TCP.cpp`).  `fnTcpClient::available()` moves
+   the bytes from the socket into its own buffer; `connected()` then
+   peeks the empty socket, sees the FIN and says disconnected; and
+   `NetworkProtocolTCP::read()` refuses to read when not connected, so
+   the bytes in the buffer never reach the C64 (the console shows
+   `NetworkProtocolTCP::read(9)` over and over).  Every reply of a
+   server that sends and closes (an HTTP reply with `Connection: close`)
+   loses its end.  The fix: read while `connected()` or `available()`.
+2. **A failed connect always says "file not found"**
+   (`lib/device/iec/network.cpp`, `iec_open()`): the TCP error is
+   overwritten, so a refused connect and an unknown name look the same
+   (see Connect above).
+3. **With JiffyDOS, the last byte of a transfer is sometimes lost**
+   (`lib/bus/iec/protocol/jiffydos.cpp`, `transmitJiffyByte()`).  It is
+   the byte sent with EOI, the last one waiting: a soak's 8-byte reply
+   `OK ECHO\n` reached the C64 as `OK ECHO`, the status then said
+   nothing waiting and connected, and the C64 waited for a newline that
+   never came.  About 1 cycle in 500 to 1000 of the soak, as "ECHO
+   COMMAND: TIMED OUT".  The device signals EOI with CLK high and DATA
+   low and released DATA 61 µs into the byte.  The C64 reads that status at
+   about 50 µs, but a VIC bad line holds it up for 40-43 cycles (about
+   3% of the bytes; its "done" came as late as 104 µs instead of
+   63-66).  It then read CLK high and DATA high, which is "error" (ST
+   `$42`, the same as an empty read, so the driver cannot tell), threw
+   the byte away, and the device took its "done" for a byte delivered.
+   The fix: hold EOI until 110 µs.  A 40-minute soak went from 4 failures
+   in 4563 cycles to 0 in 4594, and its empty reads from 482 to 14.  Not
+   tested on PAL.  The stock KERNAL's routine (`transmitIECByte()`) has
+   a real acknowledgement for EOI and lost nothing in 19704 cycles.
+4. **With the stock KERNAL, the bus sometimes hangs**
+   (`lib/bus/iec/IECBusHandler.cpp`, `transmitIECByte()`).  When the C64
+   asserts ATN after the device's `task()` last looked for it and before
+   `transmitIECByte()` turns interrupts off, the ATN interrupt has
+   already pulled DATA low; the routine then waits for DATA high
+   ("ready to receive") for ever, with interrupts off, and the C64 waits
+   for the device.  A soak hung at about cycle 335; the device's
+   console (`iec state`) showed `IEC wait ready-to-receive (DATA high)`
+   with ATN and DATA low.  The fix: return when ATN is already flagged.
+   19704 soak cycles in 5.5 hours since, without a hang.
+
+Bugs 1, 3 and 4 are fixed upstream (idolpx/meatloaf pull request 97,
+December 2026).  Pull request 102 fixes a hang with JiffyDOS on a
+Freenove ESP32-S3 board: `task()` asked the device for data before it
+looked at ATN.
+
+nettest (2026-12-19), the firmware of 2026-12-18: 18 pass, 6 fail, 13
+skip; the six failed with bug 1 (source 8k, peer close, half-close, no
+data, long lines and bench down 32k each lost what came before the
+server's close).  With bug 1 fixed: 23 pass, 0 fail, 14 skip, and a
+5-minute soak 1-5 failures in about 550 cycles, all bug 3.  With bugs
+3 and 4 fixed as well: 23 pass, 0 fail, 14 skip with JiffyDOS and with
+the stock KERNAL; soaks of 40 minutes and 2 hours (JiffyDOS, 14021
+cycles in the 2 hours) and of 30 minutes, 2 hours and 3 hours (stock
+KERNAL) without a failure.
+About 3.2 KB/s down, 1.8 KB/s up, 2.2 KB/s both ways at 1 MHz.
 `make run-ml-nettest` runs it ([demos](demos.md#meatloaf-on-the-c64-ultimate)).
 
 ## mega-ip: MEGA65 Ethernet

@@ -10,6 +10,11 @@
 ;   abandon   ECHO, send 200 bytes and close at once without reading the
 ;             echo (unread data left when closing)
 ;
+; With a soak_hook that is ACTIVE (demo/c64mld: a drive on the same IEC
+; bus as Meatloaf's network device) the echo and source connections do
+; the hook's operation with the reply still unread: echo after sending
+; the 200 bytes, source after the first read.
+;
 ; and watches the firmware's socket handle numbers, the highest fd used,
 ; the time a cycle takes and the errors.  Every 100 cycles a line
 ;
@@ -54,6 +59,7 @@
 %import stopkey_platform
 %import nettest_platform
 %import filelog
+%import soak_hook
 
 main {
     const uword ECHO_SIZE   = 200
@@ -89,6 +95,7 @@ main {
     ubyte fd_hi
     long last_fail_cycle
     ubyte since_report                      ; cycles since the last report
+    bool hook_failed                        ; in this cycle
     long window                             ; jiffies of the last REPORT_EVERY cycles
     uword window_cycles
 
@@ -127,6 +134,19 @@ main {
         txt.print_uw(minutes)
         txt.print(" minutes, report every 100 cycles\n\n")
         why[0] = 0
+        if not soak_hook.init() {
+            txt.print("soak hook failed\n")
+            void strings.copy(iso:"RESULT SOAK hook failed: ", msg)
+            void strings.append(msg, soak_hook.why)
+            file_note(msg)
+            if not LOG_PER_LINE {
+                void log_line()
+                void strings.copy(iso:"DONE 0 1", msg)
+                send_line(logfd)
+                void socket.recv_line(logfd, line, len(line) - 1)
+            }
+            return
+        }
 
         bool log_ok = true
         ubyte kind = KIND_ECHO
@@ -247,6 +267,7 @@ main {
             handle_hi = h
 
         phase(3)
+        hook_failed = false
         bool ok
         when kind {
             KIND_ECHO -> ok = echo(fd, true)
@@ -256,6 +277,11 @@ main {
         phase(4)
         if not socket.close(fd) and ok
             return failed("close")
+        if ok and hook_failed {
+            ; the connection was fine, the hook's operation was not
+            void strings.copy(soak_hook.why, why)
+            return false
+        }
         return ok
     }
 
@@ -270,6 +296,7 @@ main {
             return failed("echo send")
         if not check
             return true                     ; close with the echo unread
+        hook()
         if socket.recv_all(fd, rxbuf, ECHO_SIZE) != ECHO_SIZE
             return failed("echo recv")
         for i in 0 to ECHO_SIZE - 1 {
@@ -301,11 +328,21 @@ main {
                 if expect == 251
                     expect = 0
             }
+            if got == 0
+                hook()
             got += n
         }
         if got != SOURCE_SIZE
             return failed("source size")
         return true
+    }
+
+    ; the hook's operation, in the middle of a connection
+    sub hook() {
+        if soak_hook.ACTIVE {
+            if not soak_hook.between()
+                hook_failed = true
+        }
     }
 
     ; note what failed (with errno) for the next report
@@ -354,6 +391,8 @@ main {
         }
         void strings.append(msg, iso:" ")
         void strings.append(msg, socket.driver_stats())
+        if soak_hook.ACTIVE
+            void strings.append(msg, soak_hook.stats())
 
         txt.print_l(cycles)
         txt.print(" cycles, ")

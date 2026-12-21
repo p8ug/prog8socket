@@ -24,6 +24,6 @@ Supported hardware:
 | Commander X16 | Calypso board (`net.bin`) | `socket_calypso` | Tested on an X16 with the upstream, bug-fix and full firmwares; UDP and half-close need the full one, long uploads a patched one |
 | Commander X16 | Serial / WiFi card with ZiModem | `socket_zimodem` | Tested on an X16 (ZiModem v4.0.2), TCP only; [chosen at compile time](drivers.md#choosing-a-driver) |
 | C64 | WiC64 (user port) | `socket_wic64` | Tested in VICE 3.10 (with two fixes to its WiC64 code), TCP only, one connection; [chosen at compile time](drivers.md#choosing-a-driver) |
-| C64 | Meatloaf (IEC bus, FujiNet's "N:" device 16) | `socket_meatloaf` | Tested on a C64 Ultimate at 1 MHz, TCP only, four connections; a firmware bug loses data sent just before the peer closes; [chosen at compile time](drivers.md#choosing-a-driver) |
+| C64 | Meatloaf (IEC bus, FujiNet's "N:" device 16) | `socket_meatloaf` | Tested on a C64 Ultimate at 1 MHz (Lolin D32 Pro and Freenove S3 boards, stock and JiffyDOS KERNALs), TCP only, four connections; needs a firmware with the upstream fixes of December 2026 ([details](drivers.md#meatloaf-c64-iec-bus)); [chosen at compile time](drivers.md#choosing-a-driver) |
 | MEGA65 | Its Ethernet, with mega-ip (`ETHML.BIN`) | `socket_megaip` | Tested on a MEGA65 and in Xemu, TCP only, three connections |
 | RP6502 | Wi-Fi of a Pi Pico 2 W as the RIA | `socket_rp6502` | Tested on the machine (p8c only), TCP only, four connections |
