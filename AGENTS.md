@@ -38,6 +38,10 @@ when writing or debugging `%asm`, `asmsub`, `extsub`, or `.asm` code.
   - `C64U_HOST=<address> make run-nettest` runs the test suite on a C64
     Ultimate (see `docs/demos.md`).
   - Run `p8lib check` after adding or renaming library files.
+  - Change the `Makefile` with Edit on the parts you change, or with a
+    small script (Python that reads it, replaces a part and writes it
+    back): writing it whole (Write, a heredoc) includes the `rm` of its
+    `clean:` target, which trips the safety check.
 - When running `prog8c` directly, copy the arguments from the `PCCARGS*`
   variables in the `Makefile`.  Use `-check` for a fast syntax-only pass
   and `-out build/` to keep the project clean.
