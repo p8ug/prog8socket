@@ -66,7 +66,9 @@ Protocol (TCP, default port 6465):
   After END the C64 restores its display and sends
   "STATS <frames> <jiffies> <reads> <empty> [<underruns> <overruns>]\\n"
   (audio samples it had none for, and dropped for a full buffer); the
-  server prints a summary and closes.
+  server prints a summary and closes.  The C64 can also stop the stream
+  (RUN/STOP): it sends the STATS line in place of its next ".", and the
+  server prints the summary without sending END.
 
 Sources:
   plasma   (default, standard library only) moving plasma of shade characters
@@ -548,6 +550,7 @@ class Streamer:
         gaps = []
         waits = []              # (waiting for the C64's answers, getting the frame)
         total = a.frames + a.warmup if a.frames else 0
+        stopped = None          # the C64's STATS line when it stopped the stream
         try:
             while total == 0 or t < total:
                 tn = time.monotonic()
@@ -567,7 +570,21 @@ class Streamer:
                         got = await asyncio.wait_for(reader.read(256), timeout=30)
                         if not got:
                             raise ConnectionError("closed while streaming")
-                        self.answers += got.count(b".")
+                        answers, _, rest = got.partition(b"S")
+                        self.answers += answers.count(b".")
+                        if rest or got.endswith(b"S"):
+                            # "STATS ...": the C64 stopped the stream
+                            line = b"S" + rest
+                            while b"\n" not in line:
+                                more = await asyncio.wait_for(reader.read(256), timeout=5)
+                                if not more:
+                                    break
+                                line += more
+                            stopped = line.split(b"\n")[0].decode("latin-1").strip()
+                            break
+                    if stopped is not None:
+                        self.log("the C64 stopped the stream")
+                        break
                 if t >= a.warmup:
                     waits.append((time.monotonic() - tw, tn))
                 frame = control(t, f, border, bg, sid) + b"".join(parts)
@@ -588,13 +605,14 @@ class Streamer:
             source.close()
             if audio:
                 audio.close()
-        # silence the SID with the END block
-        end = control(t, FLAG_END | (FLAG_SID if a.sid and not audio else 0), 14, 6, silent)
-        end += bytes(first)
-        if audio:
-            end = bytes(2) + end
-        writer.write(end)
-        await writer.drain()
+        if stopped is None:
+            # silence the SID with the END block
+            end = control(t, FLAG_END | (FLAG_SID if a.sid and not audio else 0), 14, 6, silent)
+            end += bytes(first)
+            if audio:
+                end = bytes(2) + end
+            writer.write(end)
+            await writer.drain()
         sent = time.monotonic() - t0
         self.log(f"sent {t} frames ({a.warmup} warm-up) in {sent:.2f}s{source.summary()}"
                  + (f", audio {audio.sent} samples ({audio.sent / rate:.2f}s)" if audio else ""))
@@ -606,7 +624,10 @@ class Streamer:
                      f"longest frame preparation {max(n for _, n in waits) * 1000:.0f} ms, "
                      f"at frame {a.warmup + max(range(len(waits)), key=lambda i: waits[i][0])}")
 
-        stats = (await readline(reader, 30)).lstrip(".")      # answers not read yet
+        if stopped is not None:
+            stats = stopped
+        else:
+            stats = (await readline(reader, 30)).lstrip(".")  # answers not read yet
         self.log(f"<- {stats}")
         p = stats.split()
         if len(p) >= 5 and p[0].upper() == "STATS":

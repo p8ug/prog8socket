@@ -574,19 +574,21 @@ _empty      inc  p8v_underruns
         }
     }
 
-    ; receive exactly size bytes to dest; false on EOF, error or RUN/STOP
+    ; receive exactly size bytes to dest; false on EOF, error or RUN/STOP.
+    ; RUN/STOP is looked at before every read: a C64 slower than the
+    ; stream always finds data waiting, so an empty read may never come
     sub recv_exact(uword dest, uword size) -> bool {
         uword got = 0
         while got < size {
+            if @($91) == $7f {              ; RUN/STOP (KERNAL keyboard scan)
+                socket.errno = socket.EOK
+                return false
+            }
             uword n = socket.recv(fd, dest + got, min(size - got, socket.MAX_RECV))
             if n == socket.SOCKET_ERROR {
                 if socket.errno != socket.EWOULDBLOCK
                     return false
                 empty++
-                if @($91) == $7f {          ; RUN/STOP (KERNAL keyboard scan)
-                    socket.errno = socket.EOK
-                    return false
-                }
                 continue
             }
             if n == 0
