@@ -42,8 +42,9 @@ name; without it that test skips.
 | Tool | What it does |
 |------|--------------|
 | `nettestd.py` | Test server for `nettest`, `main`, `netbench` and `soak` (TCP and UDP, port 6464): echo, data source / sink, closes, resets, stalls and more (see its header) |
-| `streamd.py` | Video, PETSCII and SID audio stream server for `stream.p8` (port 6465; needs ffmpeg, numpy, Pillow) |
+| `streamd.py` | Video, PETSCII and SID audio stream server for `stream.p8` (port 6465; needs ffmpeg, numpy, Pillow); also VERA's formats for an X16 player (P8TV's) |
 | `petscii.py` | Image to C64 text screen / bitmap converter used by `streamd.py` |
+| `vera.py` | Image to the X16's VERA formats (PETSCII with two colours a cell, 160x120 in 120 colours, 320x240 in 16) used by `streamd.py` |
 | `c64u_nettest.sh` | Starts `nettestd.py`, uploads and runs a program on a C64 Ultimate, prints the results |
 | `vice_nettest.sh` | Starts `nettestd.py` and VICE with an emulated WiC64, runs a program, prints the results |
 | `xemu_nettest.sh` | Starts `nettestd.py` and Xemu with the MEGA65's Ethernet on a TAP device (Linux), runs a program, prints the results; also on another host over ssh |
@@ -204,6 +205,16 @@ does for every C64 and mode: a C64 Ultimate at 64 MHz settles near
 20 fps in multicolor and keeps 30 in text.  `--adapt 0` sends every frame
 it can as before (in bursts when the C64 falls behind); `--fps` fixes the
 rate.  The `sent` line reports the rate at the end and the lowest one.
+
+A Commander X16 asks with `STREAM 3 <rate> X16` and gets VERA's formats
+(`tools/vera.py`; streamd's header has the bytes): `--x16-mode text`
+(40x30 PETSCII, a foreground and background a cell), `bm8` (the default:
+160x120, 120 colours of its own each frame) or `bm4` (320x240, 16
+colours), at 4:3, with 8 bit signed sound.  The library has no X16 player
+of its own: P8TV's (its `src/cx16/p8tvplay.p8`) is one.
+On an X16 with a Calypso it played text at 30 fps, `bm8` at 8.6 fps and
+`bm4` at 5 fps (170-190 KB/s: each read goes to RAM, then to VERA's data
+port), with 12 kHz sound.
 
 By hand, through the Ultimate's REST API (`C64U_HOST` is its address):
 

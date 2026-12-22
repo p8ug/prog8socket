@@ -78,6 +78,16 @@ Protocol (TCP, default port 6465):
   (RUN/STOP): it sends the STATS line in place of its next ".", and the
   server prints the summary without sending END.
 
+The Commander X16 (its player in P8TV) adds its machine to the request:
+"STREAM 3 <rate> X16".  The server then answers "OK <mode> 3 C[A]" with a
+mode of VERA's (--x16-mode, tools/vera.py has the formats): VTEXT (40x30
+PETSCII, a foreground and background colour a cell, 2400 bytes), VBM8
+(160x120, 120 colours a frame: 240 bytes of palette, 19200 pixels) or
+VBM4 (320x240, 16 colours a frame: 32 bytes of palette, 38400 bytes).  The
+frames are 4:3 (320x240), the audio 8 bit signed samples, one a byte, at
+most 1 s ahead (the X16 buffers 16 KB), and the END block is the control
+block alone (after the audio count).  The rest is as for the C64.
+
 Sources:
   plasma   (default, standard library only) moving plasma of shade characters
            with cycling colors, a frame counter on the top line and a vertical
@@ -263,15 +273,24 @@ class StdinMedia:
         self.proc.wait()
 
 
+def frame_size(args):
+    """The frame ffmpeg makes: the screen (320x200 on the C64, 320x240 on the
+    X16) and the size the converter takes."""
+    if getattr(args, "x16", None):
+        import vera
+        return (320, 240), vera.SIZES[args.x16]
+    return (320, 200), (160 if args.mode == "multi" else 320, 200)
+
+
 def video_filter(args):
     """ffmpeg's filter for the frames, and the bytes of one frame (rgb24)."""
-    width = 160 if args.mode == "multi" else 320
-    vf = (f"fps={args.vfps},scale=320:200:force_original_aspect_ratio=decrease:flags=area,"
-          f"pad=320:200:(ow-iw)/2:(oh-ih)/2,eq=saturation={args.saturation}:contrast={args.contrast}"
+    (sw, sh), (width, height) = frame_size(args)
+    vf = (f"fps={args.vfps},scale={sw}:{sh}:force_original_aspect_ratio=decrease:flags=area,"
+          f"pad={sw}:{sh}:(ow-iw)/2:(oh-ih)/2,eq=saturation={args.saturation}:contrast={args.contrast}"
           f":gamma={args.gamma}")
-    if width != 320:
-        vf += f",scale={width}:200:flags=area"     # multicolor pixels are two wide
-    return vf, width * 200 * 3
+    if (width, height) != (sw, sh):
+        vf += f",scale={width}:{height}:flags=area"   # multicolor pixels are two wide, VBM8 is 160x120
+    return vf, width * height * 3
 
 
 def audio_filter(args, rate):
@@ -291,12 +310,16 @@ class VideoSource:
         background = None if args.background == "auto" else int(args.background)
         colors = [int(c) for c in args.colors.split(",")] if args.colors else None
         self.mode = args.mode
-        self.width = 320
-        if args.mode == "hires":
+        _, (self.width, self.height) = frame_size(args)
+        self.with_t = False
+        if getattr(args, "x16", None):
+            import vera
+            self.conv = vera.converter(args.x16, args.chargen, args.space, args.x16_dither)
+            self.with_t = True      # VBM8's palette half goes by the frame's parity
+        elif args.mode == "hires":
             self.conv = petscii.HiresConverter(space=args.space, dither=args.dither)
         elif args.mode == "multi":
             self.conv = petscii.MultiConverter(space=args.space, dither=args.dither, background=background)
-            self.width = 160
         else:
             self.conv = petscii.Converter(args.chargen, background, colors=colors,
                                           glyphs=petscii.GLYPH_SETS[args.glyphs],
@@ -327,10 +350,10 @@ class VideoSource:
         data = self.proc.stdout.read(self.frame_bytes)
         return data if len(data) == self.frame_bytes else None
 
-    def convert(self, raw):
+    def convert(self, raw, t=0):
         t0 = time.perf_counter()
-        rgb = self.np.frombuffer(raw, dtype=self.np.uint8).reshape(200, self.width, 3)
-        out = self.conv.convert(rgb)
+        rgb = self.np.frombuffer(raw, dtype=self.np.uint8).reshape(self.height, self.width, 3)
+        out = self.conv.convert(rgb, t) if self.with_t else self.conv.convert(rgb)
         self.convert_time += time.perf_counter() - t0
         return out
 
@@ -343,7 +366,7 @@ class VideoSource:
                 return None
             self.start = time.monotonic()
             self.index = 1
-            return await asyncio.to_thread(self.convert, raw)
+            return await asyncio.to_thread(self.convert, raw, t)
         now = time.monotonic()
         if self.realtime:
             # behind: skip the frames whose time has passed
@@ -361,7 +384,7 @@ class VideoSource:
         if raw is None:
             return None
         self.index += 1
-        return await asyncio.to_thread(self.convert, raw)
+        return await asyncio.to_thread(self.convert, raw, t)
 
     @property
     def background(self):
@@ -385,6 +408,7 @@ class AudioSource:
 
     def __init__(self, args, rate, media=None):
         self.rate = rate
+        self.x16 = bool(getattr(args, "x16", None))     # 8 bit signed, one a byte
         self.media = media          # --video - with --audio video: from StdinMedia
         self.proc = None
         spec = args.video if args.audio == "video" else args.audio
@@ -402,7 +426,7 @@ class AudioSource:
                 cmd += ["-i", spec]
             cmd += ["-vn", "-ac", "1", "-ar", str(rate), "-af", audio_filter(args, rate), "-f", "u8", "-"]
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE)
-        self.lead = int(rate * args.audio_lead / 1000)
+        self.lead = int(rate * (min(args.audio_lead, 1000) if self.x16 else args.audio_lead) / 1000)
         self.sent = 0
         self.start = None
         self.ended = False
@@ -428,6 +452,10 @@ class AudioSource:
                 self.ended = True
                 data = data[:len(data) & ~1]
         self.sent += len(data)
+        if self.x16:
+            # the first chunk is the lead here too (the X16's ring buffer is 16 KB)
+            v = bytes(b ^ 0x80 for b in data)
+            return len(v).to_bytes(2, "little") + v
         v = data.translate(self.table)
         packed = bytes(h << 4 | l for h, l in zip(v[0::2], v[1::2]))
         return len(packed).to_bytes(2, "little") + packed
@@ -529,7 +557,7 @@ class Streamer:
             self.done.set()
 
     async def session(self, reader, writer):
-        a = self.args
+        a = argparse.Namespace(**vars(self.args))     # this session's: the client's machine
         self.answers = 0
         hello = await readline(reader, 10)
         self.log(f"<- {hello}")
@@ -539,6 +567,8 @@ class Streamer:
             version = int(words[1])
         elif words[:3] == ["STREAM", "TEXT", "1"]:
             version = 1
+        a.x16 = a.x16_mode if version == 3 and "X16" in words[3:] else None
+        machine = "X16" if a.x16 else "C64"
         mode = a.mode
         if version == 0 or (version == 1 and mode != "text"):
             writer.write(f"ERR expected STREAM 3 <rate> (or STREAM 2, STREAM TEXT 1)\n".encode())
@@ -559,10 +589,17 @@ class Streamer:
                                af=audio_filter(a, rate) if want_audio else None)
         audio = AudioSource(a, rate, media if a.video == "-" else None) if a.audio and rate else None
         layout = "S" if a.layout == "split" and mode == "text" else "C"
-        writer.write(f"OK {mode.upper()} {version} {layout}{'A' if audio else ''}\n".encode())
-        # parts after the control block, and what the C64 takes in its first receive
-        first = {"text": 2 * CELLS if layout == "C" else 0, "hires": CELLS, "multi": 2 * CELLS}[mode]
-        frame_size = CTRL_SIZE + {"text": 2 * CELLS, "hires": CELLS + 8000, "multi": 2 * CELLS + 8000}[mode]
+        if a.x16:
+            import vera
+            mode = a.x16
+            writer.write(f"OK {vera.NAMES[mode]} {version} C{'A' if audio else ''}\n".encode())
+            first = 0                               # the X16 takes the control block alone
+            frame_size = CTRL_SIZE + vera.PAYLOAD[mode]
+        else:
+            writer.write(f"OK {mode.upper()} {version} {layout}{'A' if audio else ''}\n".encode())
+            # parts after the control block, and what the C64 takes in its first receive
+            first = {"text": 2 * CELLS if layout == "C" else 0, "hires": CELLS, "multi": 2 * CELLS}[mode]
+            frame_size = CTRL_SIZE + {"text": 2 * CELLS, "hires": CELLS + 8000, "multi": 2 * CELLS + 8000}[mode]
 
         flags = 0
         if a.vsync:
@@ -578,10 +615,10 @@ class Streamer:
         if a.color_direct and layout == "C":
             self.log("color_direct needs --layout split: ignored")
             flags &= ~FLAG_COLOR_DIRECT
-        self.log(f"streaming {a.frames or 'endless'} frames, mode={mode} layout={layout} vsync={a.vsync} sid={a.sid} "
+        self.log(f"streaming {a.frames or 'endless'} frames to the {machine}, mode={mode} layout={layout} vsync={a.vsync} sid={a.sid} "
                  f"color_direct={a.color_direct} fps={a.fps or 'max'} audio={f'{rate} Hz' if audio else 'off'}")
 
-        if mode != "text" and not (a.video or a.lavfi):
+        if (mode != "text" or a.x16) and not (a.video or a.lavfi):
             a.lavfi = "mandelbrot=size=640x400:rate=30"
         video = bool(a.video or a.lavfi)
         if (video and a.realtime) or audio:
@@ -699,12 +736,12 @@ class Streamer:
             secs = max(jiffies, 1) / 60
             nbytes = frames * frame_size
             print("=" * 60, flush=True)
-            print(f"C64: {frames} frames in {secs:.2f}s = {frames / secs:.1f} fps, "
+            print(f"{machine}: {frames} frames in {secs:.2f}s = {frames / secs:.1f} fps, "
                   f"{nbytes / secs / 1000:.1f} KB/s, {reads / max(frames, 1):.1f} reads/frame, "
                   f"{empty} empty reads", flush=True)
             if audio and len(p) >= 7:
                 under, over = int(p[5]), int(p[6])
-                print(f"C64 audio: {under} samples underrun ({under / rate * 1000:.0f} ms), "
+                print(f"{machine} audio: {under} samples underrun ({under / rate * 1000:.0f} ms), "
                       f"{over} dropped for a full buffer", flush=True)
             print("=" * 60, flush=True)
             self.ok = frames == max(t - a.warmup, 0)
@@ -733,6 +770,11 @@ async def main():
                    help="1: send at the frame rate the C64 keeps up with, at most --vfps (with --realtime)")
     ap.add_argument("--mode", choices=["text", "hires", "multi"], default="text",
                     help="text (PETSCII), hires (320x200 bitmap) or multi (160x200 multicolor bitmap)")
+    v.add_argument("--x16-mode", choices=["text", "bm8", "bm4"], default="bm8",
+                   help="for an X16: text (40x30 PETSCII), bm8 (160x120, 120 colours) or bm4 "
+                        "(320x240, 16 colours)")
+    v.add_argument("--x16-dither", choices=["auto", "none", "fs"], default="auto",
+                   help="X16 bitmaps: Floyd-Steinberg or none (auto: fs for bm4)")
     v.add_argument("--dither", type=float, default=16, help="hires/multi: ordered dither strength (0 = off)")
     v.add_argument("--saturation", type=float, default=1.3)
     v.add_argument("--contrast", type=float, default=1.1)
