@@ -218,7 +218,9 @@ class StdinMedia:
     Stdin can be read only once, so the video and the audio cannot each have
     an ffmpeg of their own as with a file.  The frames wait in a queue of
     `buffered` frames: when it is full ffmpeg waits, which also holds back the
-    audio; it must be long enough for the audio to run --audio-lead ahead."""
+    audio; it must be long enough for the audio to run --audio-lead ahead.
+    The samples come over a loopback TCP connection, not a second pipe:
+    Windows has no pass_fds, and its ffmpeg cannot write to pipe:<fd>."""
 
     def __init__(self, vf, frame_bytes, buffered, rate=0, af=None):
         self.frame_bytes = frame_bytes
@@ -228,17 +230,15 @@ class StdinMedia:
         self.audio_ended = not rate
         cmd = ["ffmpeg", "-loglevel", "error", "-i", "pipe:0",
                "-map", "0:v:0", "-vf", vf, "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1"]
-        fds = ()
         if rate:
-            r, w = os.pipe()
-            cmd += ["-map", "0:a:0", "-ac", "1", "-ar", str(rate), "-af", af, "-f", "u8", f"pipe:{w}"]
-            fds = (w,)
-        self.proc = subprocess.Popen(cmd, stdin=sys.stdin, stdout=subprocess.PIPE, pass_fds=fds)
+            listener = socket.create_server(("127.0.0.1", 0))
+            port = listener.getsockname()[1]
+            cmd += ["-map", "0:a:0", "-ac", "1", "-ar", str(rate), "-af", af, "-f", "u8",
+                    f"tcp://127.0.0.1:{port}"]
+        self.proc = subprocess.Popen(cmd, stdin=sys.stdin, stdout=subprocess.PIPE)
         threading.Thread(target=self.read_frames, daemon=True).start()
         if rate:
-            os.close(w)
-            self.audio_pipe = os.fdopen(r, "rb", buffering=0)
-            threading.Thread(target=self.read_audio, daemon=True).start()
+            threading.Thread(target=self.read_audio, args=(listener,), daemon=True).start()
 
     def read_frames(self):
         while True:
@@ -248,9 +248,21 @@ class StdinMedia:
                 return
             self.frames.put(data)
 
-    def read_audio(self):
+    def read_audio(self, listener):
+        # ffmpeg connects once it has opened the input; no connection
+        # (ffmpeg failed, or the video has no audio) is the end of the audio
+        listener.settimeout(60)
+        try:
+            conn, _ = listener.accept()
+            conn.settimeout(None)               # the queue of frames may hold ffmpeg up
+        except OSError:
+            conn = None
+        listener.close()
         while True:
-            data = self.audio_pipe.read(16384)
+            try:
+                data = conn.recv(16384) if conn else b""
+            except OSError:
+                data = b""
             with self.lock:
                 if not data:
                     self.audio_ended = True
@@ -264,8 +276,15 @@ class StdinMedia:
             self.frames.put(None)
         return data
 
-    def samples(self, n):
-        """Up to n samples, as many as there are now; and whether no more will come."""
+    def samples(self, n, wait=0.0):
+        """Up to n samples, as many as there are now (or within wait seconds,
+        for all n); and whether no more will come."""
+        until = time.monotonic() + wait
+        while time.monotonic() < until:
+            with self.lock:
+                if len(self.audio) >= n or self.audio_ended:
+                    break
+            time.sleep(0.01)
         with self.lock:
             data = bytes(self.audio[:n])
             del self.audio[:n]
@@ -448,8 +467,9 @@ class AudioSource:
         n = max(0, min(due - self.sent, 22000)) & ~1
         data = b""
         if n and not self.ended and self.media:
-            # what has come so far (from a pipe, never wait for more)
-            data, self.ended = self.media.samples(n)
+            # what has come so far (from a pipe, never wait for more), but
+            # the first chunk, the C64's level, whole: up to 2 s for it
+            data, self.ended = self.media.samples(n, wait=0 if self.sent else 2.0)
             data = data[:len(data) & ~1]
         elif n and not self.ended:
             data = self.proc.stdout.read(n)
