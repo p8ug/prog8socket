@@ -728,7 +728,13 @@ SSID`, `SET PASS`).
   modem is in command mode, where bytes are commands: `send()` writes
   only while the connection is up.
 - The timeouts count the RIA's frames (`socket_clock`), which go on only
-  with a VGA module.
+  with a VGA module.  Its count is 8 bits, counted on in a word whenever
+  the clock is read: `send()` and `recv()` read it, so a program that
+  times a long transfer by its ends sees the right time (before, netbench
+  said 452 KB/s where it was 157).
+- netbench, the server on Wi-Fi: about 157 KB/s into a buffer, 160 KB/s
+  into a 1000 byte "screen", 128 KB/s copied there; nettest's 32 KB down
+  at about 140 KB/s.
 - The emulator (`rp6502-emu`) has no network: `init()` gives `ENODEV`.
 
 ## Feature switches

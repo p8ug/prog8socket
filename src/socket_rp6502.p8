@@ -215,6 +215,10 @@ socket {
     ; send up to MAX_SEND bytes: the number the modem took (0: none now),
     ; or SOCKET_ERROR
     sub send(ubyte fd, uword buf, uword size) -> uword {
+        ; the clock's 8-bit frame count, counted on (it wraps every 255
+        ; frames: a program that times a long transfer reads it only at
+        ; its ends)
+        void socket_clock.jiffies()
         if not valid_fd(fd)
             return SOCKET_ERROR
         if sock_state[fd] != STATE_CONNECTED or rp_closed[sock_handle[fd]] {
@@ -259,6 +263,10 @@ socket {
     ; closed, or SOCKET_ERROR with errno EWOULDBLOCK when there is no data
     ; yet.
     sub recv(ubyte fd, uword buf, uword size) -> uword {
+        ; the clock's 8-bit frame count, counted on (it wraps every 255
+        ; frames: a program that times a long transfer reads it only at
+        ; its ends)
+        void socket_clock.jiffies()
         if not valid_fd(fd)
             return SOCKET_ERROR
         if sock_state[fd] == STATE_EOF {
