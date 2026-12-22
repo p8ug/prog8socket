@@ -125,6 +125,29 @@ class TextConverter:
         return img
 
 
+def quantizer(Image):
+    """(name, quantize): quantize(img, colors, dither) gives img in colours of
+    its own as a "P" image.  libimagequant keeps skin and blue where median
+    cut turns them grey, and octree puts black blotches in faces; it is also
+    the fastest.  Pillow's own if it has it (Homebrew's, most Linux ones),
+    else the imagequant package's (pip install imagequant: PyPI's Pillow has
+    none, and Windows has no other), else median cut."""
+    try:
+        Image.new("RGB", (4, 4)).quantize(2, method=Image.Quantize.LIBIMAGEQUANT)
+        return "libimagequant", lambda img, n, dither: img.quantize(
+            colors=n, dither=dither, method=Image.Quantize.LIBIMAGEQUANT)
+    except (ValueError, OSError):
+        pass
+    try:
+        import imagequant
+        return "imagequant", lambda img, n, dither: imagequant.quantize_pil_image(
+            img, dithering_level=0.0 if dither == Image.Dither.NONE else 1.0, max_colors=n)
+    except ImportError:
+        pass
+    return "median cut", lambda img, n, dither: img.quantize(
+        colors=n, dither=dither, method=Image.Quantize.MEDIANCUT, kmeans=4)
+
+
 class BitmapConverter:
     """Colours of its own each frame and the pixels' indexes."""
 
@@ -137,13 +160,7 @@ class BitmapConverter:
             dither = "fs" if depth == 4 else "none"
         self.dither = Image.Dither.FLOYDSTEINBERG if dither == "fs" else Image.Dither.NONE
         self.background = 0
-        # libimagequant keeps skin and blue where median cut turns them grey
-        # and octree puts black blotches in faces; also the fastest
-        try:
-            Image.new("RGB", (4, 4)).quantize(2, method=Image.Quantize.LIBIMAGEQUANT)
-            self.quantize = dict(method=Image.Quantize.LIBIMAGEQUANT)
-        except (ValueError, OSError):
-            self.quantize = dict(method=Image.Quantize.MEDIANCUT, kmeans=4)
+        self.quantizer, self.quantize = quantizer(Image)
         # Hysteresis: the last frame's colours are kept while they show this
         # frame within `hold` (0.1: 10%) of the error of its own new ones,
         # so an area near the line between two picks does not change colour
@@ -172,7 +189,7 @@ class BitmapConverter:
 
     def convert(self, rgb, t=0):
         img = self.Image.fromarray(np.ascontiguousarray(rgb))
-        q = img.quantize(colors=self.colors, dither=self.dither, **self.quantize)
+        q = self.quantize(img, self.colors, self.dither)
         pal = np.array(q.getpalette()[:3 * self.colors], dtype=np.uint8)
         pal = np.pad(pal, (0, 3 * self.colors - len(pal))).reshape(self.colors, 3)
         pal = (to12(pal) * 17).astype(np.uint8)    # as VERA shows it
@@ -219,11 +236,7 @@ class DeltaConverter:
         self.block = block                  # pixels that may differ before a block is sent
         self.strength = strength            # the ordered dither's spread (0-255)
         self.background = 0
-        try:
-            Image.new("RGB", (4, 4)).quantize(2, method=Image.Quantize.LIBIMAGEQUANT)
-            self.quantize = dict(method=Image.Quantize.LIBIMAGEQUANT)
-        except (ValueError, OSError):
-            self.quantize = dict(method=Image.Quantize.MEDIANCUT, kmeans=4)
+        self.quantizer, self.quantize = quantizer(Image)
         self.dither = np.tile(BAYER4, (60, 80))[:, :, None] * strength
         self.prev = None                    # the palette (15 x 3, as VERA shows it)
         self.shown = [None, None]           # per buffer: its palette and pixels (240 x 320)
@@ -236,7 +249,7 @@ class DeltaConverter:
 
     def convert(self, rgb, t=0):
         img = self.Image.fromarray(np.ascontiguousarray(rgb))
-        q = img.quantize(colors=15, dither=self.Image.Dither.NONE, **self.quantize)
+        q = self.quantize(img, 15, self.Image.Dither.NONE)
         pal = np.array(q.getpalette()[:45], dtype=np.uint8)
         pal = np.pad(pal, (0, 45 - len(pal))).reshape(15, 3)
         pal = (to12(pal) * 17).astype(np.uint8)
