@@ -209,12 +209,16 @@ rate.  The `sent` line reports the rate at the end and the lowest one.
 A Commander X16 asks with `STREAM 3 <rate> X16` and gets VERA's formats
 (`tools/vera.py`; streamd's header has the bytes): `--x16-mode text`
 (40x30 PETSCII, a foreground and background a cell), `bm8` (the default:
-160x120, 120 colours of its own each frame) or `bm4` (320x240, 16
+160x120, 120 colours of its own each frame) or `bm4` (320x240, 15
 colours), at 4:3, with 8 bit signed sound.  The library has no X16 player
 of its own: P8TV's (its `src/cx16/p8tvplay.p8`) is one.
 On an X16 with a Calypso it played text at 30 fps, `bm8` at 8.6 fps and
 `bm4` at 5 fps (170-190 KB/s: each read goes to RAM, then to VERA's data
-port), with 12 kHz sound.
+port), with 12 kHz sound.  Two more: `bm4lo` (160x120, 15 colours, about
+15 fps) and `bm4d` (320x240, 15 colours, only the 8x8 blocks that
+changed: 15 fps on a talking head, but uneven with motion; an
+experiment).  In the 4 bit modes pixel value 0 is VERA's transparent one,
+so they use 15 colours.
 
 By hand, through the Ultimate's REST API (`C64U_HOST` is its address):
 

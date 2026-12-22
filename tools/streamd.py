@@ -83,7 +83,10 @@ The Commander X16 (its player in P8TV) adds its machine to the request:
 mode of VERA's (--x16-mode, tools/vera.py has the formats): VTEXT (40x30
 PETSCII, a foreground and background colour a cell, 2400 bytes), VBM8
 (160x120, 120 colours a frame: 240 bytes of palette, 19200 pixels) or
-VBM4 (320x240, 16 colours a frame: 32 bytes of palette, 38400 bytes).  The
+VBM4 (320x240, 15 colours a frame: 32 bytes of palette, 38400 bytes) or
+VBM4L (160x120, 15 colours: 32 bytes of palette, 9600 bytes) or VBM4D
+(320x240, 15 colours, only the 8x8 blocks that changed: 32 bytes of
+palette, a count, then per block an offset and 32 bytes).  The
 frames are 4:3 (320x240), the audio 8 bit signed samples, one a byte, at
 most 1 s ahead (the X16 buffers 16 KB), and the END block is the control
 block alone (after the audio count).  The rest is as for the C64.
@@ -314,7 +317,8 @@ class VideoSource:
         self.with_t = False
         if getattr(args, "x16", None):
             import vera
-            self.conv = vera.converter(args.x16, args.chargen, args.space, args.x16_dither)
+            self.conv = vera.converter(args.x16, args.chargen, args.space, args.x16_dither,
+                                       block=args.x16_block)
             self.with_t = True      # VBM8's palette half goes by the frame's parity
         elif args.mode == "hires":
             self.conv = petscii.HiresConverter(space=args.space, dither=args.dither)
@@ -400,7 +404,8 @@ class VideoSource:
     def summary(self):
         shown = self.index - self.dropped
         return (f", video frames {self.index} ({self.dropped} dropped), "
-                f"convert {self.convert_time * 1000 / max(shown, 1):.1f} ms/frame")
+                f"convert {self.convert_time * 1000 / max(shown, 1):.1f} ms/frame"
+                + (self.conv.summary() if hasattr(self.conv, "summary") else ""))
 
 
 class AudioSource:
@@ -643,8 +648,13 @@ class Streamer:
         waits = []              # (waiting for the C64's answers, getting the frame)
         total = a.frames + a.warmup if a.frames else 0
         stopped = None          # the C64's STATS line when it stopped the stream
+        video_bytes = 0
         pacer = None
-        if video and a.realtime and a.adapt and not a.fps and version == 3 and a.credits:
+        # not for VBM4D: its frames differ in size (a few blocks, or all),
+        # and a rate in frames would fall with the big ones and climb back
+        # slowly; flow control alone keeps it at 15 fps where the pacer
+        # held it at 9
+        if video and a.realtime and a.adapt and not a.fps and version == 3 and a.credits and a.x16 != "bm4d":
             pacer = Pacer(a.vfps)
         try:
             while total == 0 or t < total:
@@ -680,7 +690,7 @@ class Streamer:
                             stopped = line.split(b"\n")[0].decode("latin-1").strip()
                             break
                     if stopped is not None:
-                        self.log("the C64 stopped the stream")
+                        self.log(f"the {machine} stopped the stream")
                         break
                 waited = time.monotonic() - tw
                 if pacer:
@@ -688,6 +698,8 @@ class Streamer:
                 if t >= a.warmup:
                     waits.append((waited, tn))
                 frame = control(t, f, border, bg, sid) + b"".join(parts)
+                if t >= a.warmup:
+                    video_bytes += len(frame)       # frames differ in size (VBM4D)
                 if audio:
                     frame = audio.chunk(getattr(source, "start", None) or t0) + frame
                 writer.write(frame)
@@ -734,7 +746,9 @@ class Streamer:
         if len(p) >= 5 and p[0].upper() == "STATS":
             frames, jiffies, reads, empty = (int(v) for v in p[1:5])
             secs = max(jiffies, 1) / 60
-            nbytes = frames * frame_size
+            # what was sent, when the frames differ in size (counted after the
+            # warm-up; the frames the client counted may be a few less)
+            nbytes = video_bytes if a.x16 == "bm4d" else frames * frame_size
             print("=" * 60, flush=True)
             print(f"{machine}: {frames} frames in {secs:.2f}s = {frames / secs:.1f} fps, "
                   f"{nbytes / secs / 1000:.1f} KB/s, {reads / max(frames, 1):.1f} reads/frame, "
@@ -770,9 +784,12 @@ async def main():
                    help="1: send at the frame rate the C64 keeps up with, at most --vfps (with --realtime)")
     ap.add_argument("--mode", choices=["text", "hires", "multi"], default="text",
                     help="text (PETSCII), hires (320x200 bitmap) or multi (160x200 multicolor bitmap)")
-    v.add_argument("--x16-mode", choices=["text", "bm8", "bm4"], default="bm8",
-                   help="for an X16: text (40x30 PETSCII), bm8 (160x120, 120 colours) or bm4 "
-                        "(320x240, 16 colours)")
+    v.add_argument("--x16-mode", choices=["text", "bm8", "bm4", "bm4lo", "bm4d"], default="bm8",
+                   help="for an X16: text (40x30 PETSCII), bm8 (160x120, 120 colours), bm4 "
+                        "(320x240, 15 colours), bm4lo (160x120, 15 colours) or bm4d (320x240, "
+                        "15 colours, only the 8x8 blocks that changed)")
+    v.add_argument("--x16-block", type=int, default=4,
+                   help="bm4d: pixels of 64 that may differ before a block is sent")
     v.add_argument("--x16-dither", choices=["auto", "none", "fs"], default="auto",
                    help="X16 bitmaps: Floyd-Steinberg or none (auto: fs for bm4)")
     v.add_argument("--dither", type=float, default=16, help="hires/multi: ordered dither strength (0 = off)")
