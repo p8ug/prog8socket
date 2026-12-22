@@ -673,8 +673,8 @@ up in 23.  mega-ip receives into its ring and out of it by DMA, and sums
 the checksum in a tight loop: a full segment takes about 1.1 ms (it was
 about 10 ms, about 120 KB/s).  Only two segments are in flight (the
 controller holds three frames), so the round trip sets the rate: about
-690 KB/s from a wired machine, 430 KB/s over Wi-Fi.  A 5 minute soak on the machine: 12735 cycles, none failed
-(23 ms each).  In Xemu (TAP device in a bridge): the same 23 pass, about
+690 KB/s from a wired machine, 430 KB/s over Wi-Fi.  A 60 minute soak on
+the machine with that mega-ip: 161851 cycles, none failed (22 ms each).  In Xemu (TAP device in a bridge): the same 23 pass, about
 58 KB/s down, 15 KB/s up.  A 5 minute soak in Xemu right after it: 3123 cycles, none
 failed (about 100 ms each).  They run with `make run-m65-nettest` on the
 machine ([demos](demos.md#running-on-a-mega65)), `make run-xemu-nettest`

@@ -91,7 +91,7 @@ expects.  mega-ip's ML table entry `$7609` returns the bank a build was
 made for, plus `$80` in the ML-only build (0 in builds from before it),
 and `init()` refuses anything but `$81`.
 
-Tested: nettest and a 5 minute soak on a MEGA65 and in Xemu, and a
+Tested: nettest and a soak on a MEGA65 (60 minutes) and in Xemu (5), and a
 program that drew on both `mega65_fb` pages, ran traffic and loaded a
 file into bank 4 during a connection: pages, cells and data all intact.
 
