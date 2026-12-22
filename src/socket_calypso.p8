@@ -343,6 +343,11 @@ socket {
         sys.clear_irqd()
     }
 
+    ; set_option()'s: this driver has no options
+    sub apply_options(ubyte fd) {
+        sock_opts[fd] = 0
+    }
+
     sub bind(ubyte fd, uword port) -> bool {
         if not valid_fd(fd)
             return false

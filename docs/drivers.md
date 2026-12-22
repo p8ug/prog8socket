@@ -18,7 +18,7 @@ The library's files, all in `src/`:
 | `cx16/socket_uart_platform.p8` | `socket_uart` | The X16 serial card's UART, used by the ZiModem driver |
 | `socket_features.p8` | `socket_features` | Feature switches (below) |
 | `<target>/socket_platform.p8` | `socket_platform` | Imports the target's driver; platform constants |
-| `<target>/socket_clock_platform.p8` | `socket_clock` | The clock of the timeouts (`jiffies()`): the KERNAL's, or the MEGA65's or RIA's frame counter |
+| `<target>/socket_clock_platform.p8` | `socket_clock` | The clock of the timeouts (`jiffies()`, sixtieths of a second): the KERNAL's, or the MEGA65's or RIA's frame counter (the MEGA65's driver reads it at every poll, so its 8-bit count cannot wrap unseen) |
 
 ## Choosing a driver
 
@@ -611,6 +611,15 @@ Tested on a MEGA65 and in Xemu (Linux, a TAP device).
   use, `accept()` says `EWOULDBLOCK` and a client's connect is not
   answered (it retries) until one is closed; a `connect()` with no
   socket free takes the listener's (it listens again once one is).
+- **`set_option(fd, SO_NO_RX_CHECKSUM, true)`**: mega-ip does not sum
+  the TCP checksum of what that connection receives (it still checks the
+  lengths, and the IP header's checksum).  Summing is about 0.7 ms of
+  the 1.1 ms a full segment takes: for a stream from a machine on the
+  same LAN, where Ethernet's CRC checks every frame anyway.  The option
+  is per connection; set before `connect()` it is applied there, and an
+  accepted connection starts without it.  Needs an `ETHML.BIN` with
+  mega-ip's `ETH_SOCKET_OPTIONS` (`$7624`): with an older one
+  `set_option()` returns false with `EOPNOTSUPP`.
 - **The address:** DHCP in `init()` (15 seconds at most, `ENETDOWN`), or
   a static one: `socket_features.MEGAIP_ADDRESS`, `MEGAIP_GATEWAY` and
   `MEGAIP_NETMASK`, or `socket.mip_address` (and `_gateway`, `_netmask`)
@@ -656,11 +665,15 @@ SD card image shows the MEGA65's onboarding screen and waits for a key:
 start it once with a window, or copy sector 1 (the config sector) of an
 image that has been through it.
 
-nettest on a MEGA65 (static address, 100 Mbit LAN): 26 pass with
+nettest on a MEGA65 (static address, 100 Mbit LAN): 27 pass with
 `SERVER_NAME` (DNS), 11 skip (UDP, several connections),
 the whole run in about
-14 seconds; 32 KB down in 15 frames, up in 17 (about 100 KB/s or more
-each way).  A 5 minute soak on the machine: 12735 cycles, none failed
+14 seconds; 32 KB down in 5 frames (about 390 KB/s, the server on Wi-Fi),
+up in 23.  mega-ip receives into its ring and out of it by DMA, and sums
+the checksum in a tight loop: a full segment takes about 1.1 ms (it was
+about 10 ms, about 120 KB/s).  Only two segments are in flight (the
+controller holds three frames), so the round trip sets the rate: about
+690 KB/s from a wired machine, 430 KB/s over Wi-Fi.  A 5 minute soak on the machine: 12735 cycles, none failed
 (23 ms each).  In Xemu (TAP device in a bridge): the same 23 pass, about
 58 KB/s down, 15 KB/s up.  A 5 minute soak in Xemu right after it: 3123 cycles, none
 failed (about 100 ms each).  They run with `make run-m65-nettest` on the

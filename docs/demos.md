@@ -97,8 +97,8 @@ ETHERLOAD=/path/to/etherload make run-m65-soak SOAK_MINUTES=5
 ```
 
 `M65_IP` gives `etherload` the MEGA65's IPv6 address (`etherload -D`
-shows it) in place of looking for it.  Each run ends at `READY.` and the
-MEGA65 no longer listens: SHIFT + £ again before the next one.
+shows it) in place of looking for it.  Each run ends at `READY.`; the
+MEGA65 keeps listening for the next one (until its reset button).
 
 ## Running on a Picocomputer 6502
 

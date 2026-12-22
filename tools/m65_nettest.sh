@@ -5,9 +5,9 @@
 # M65Connect); ETHML.BIN (mega-ip for bank 1, ML only) must be on the
 # MEGA65's SD card, in capitals, next to the *.M65 files.
 #
-# Before each run the MEGA65 must listen: SHIFT + POUND, the power light
-# blinks yellow and green (DIP switch 2 on).  Every run ends with the
-# MEGA65 at READY., no longer listening.
+# The MEGA65 must listen: SHIFT + POUND, the power light blinks yellow
+# and green (DIP switch 2 on).  It keeps listening across runs and soft
+# resets; the reset button stops it.
 #
 # usage: tools/m65_nettest.sh build/nettestm65.prg [nettestd options]
 #

@@ -111,6 +111,11 @@ socket {
     }
 
     ; Ask for a local port for a UDP socket; connect() opens it there.
+    ; set_option()'s: this driver has no options
+    sub apply_options(ubyte fd) {
+        sock_opts[fd] = 0
+    }
+
     sub bind(ubyte fd, uword port) -> bool {
         if not valid_fd(fd)
             return false

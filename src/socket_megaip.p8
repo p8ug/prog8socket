@@ -99,6 +99,7 @@ socket {
     const uword MIP_RECV_BLOCK = $7621
     const uword MIP_SELECT = $760c
     const uword MIP_EVENTS = $7612
+    const uword MIP_SOCKET_OPTIONS = $7624      ; A: the selected socket's SO_* (older builds: 0)
 
     ; connect poll bits
     const ubyte CONN_CONNECTED = %00000001
@@ -148,6 +149,7 @@ socket {
     ubyte mip_sel                               ; the socket mega-ip's calls act on
     ubyte mip_lslot = $ff                       ; the socket the listener is armed in
     ubyte mip_lfd = $ff                         ; the listening fd
+    ubyte mip_opts                              ; the SO_* options this ETHML.BIN has
     ubyte mip_ret_x                             ; X, Y and Z of the last call
     ubyte mip_ret_y
     ubyte mip_ret_z
@@ -209,6 +211,9 @@ socket {
             return false
         }
         void mipcall(MIP_SET_XLATE, 0, 0, 0, 0)    ; bytes as they are
+        ; the options it has: an older build returns 0 for all
+        mip_opts = mipcall(MIP_SOCKET_OPTIONS, SO_NO_RX_CHECKSUM, 0, 0, 0)
+        void mipcall(MIP_SOCKET_OPTIONS, 0, 0, 0, 0)
         ; mega-ip's local ports count up from 49153 on every load: a program
         ; run again would use the ones of its last run, which the server may
         ; still keep (TIME_WAIT), and a connect would fail.  A random start
@@ -321,6 +326,17 @@ socket {
         return @(p - 1) == 0
     }
 
+    ; set_option()'s: what this ETHML.BIN has, to the fd's connection if it
+    ; has one (else connect() sets them)
+    sub apply_options(ubyte fd) {
+        sock_opts[fd] &= mip_opts
+        ubyte s = slot_of(fd)
+        if s != $ff {
+            select(s)
+            void mipcall(MIP_SOCKET_OPTIONS, sock_opts[fd], 0, 0, 0)
+        }
+    }
+
     sub bind(ubyte fd, uword port) -> bool {
         if not valid_fd(fd)
             return false
@@ -368,6 +384,7 @@ socket {
         select(s)
         void mipcall(MIP_SET_REMOTE_IP, ip[0], ip[1], ip[2], ip[3])
         void mipcall(MIP_SET_REMOTE_PORT, msb(port), lsb(port), 0, 0)
+        void mipcall(MIP_SOCKET_OPTIONS, sock_opts[fd], 0, 0, 0)
         clear_flags(s)
         ; the next local port, 49152-65535, but not one of another open
         ; connection (after 16384 connects the count comes round to a
@@ -501,6 +518,7 @@ socket {
     ; with the handshake).
     sub poll() {
         mip_polls++
+        void socket_clock.jiffies()     ; its 8-bit frame count must not wrap unseen
         if mip_sel == mip_lslot
             select((mip_lslot + 1) % MAX_CONNECTIONS)
         ubyte first = mip_sel
@@ -679,6 +697,8 @@ socket {
             return
         select(s)
         clear_flags(s)
+        ; what it accepts starts with none (set_option() on the new fd)
+        void mipcall(MIP_SOCKET_OPTIONS, 0, 0, 0, 0)
         void mipcall(MIP_LISTEN_START, msb(sock_port[mip_lfd]), lsb(sock_port[mip_lfd]), 0, 0)
         mip_lslot = s
     }

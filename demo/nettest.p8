@@ -108,7 +108,7 @@ main {
         begin("echo sizes")
         run(t_echo_sizes())
         begin("source 8k")
-        run(t_source(8192, true))
+        run(t_source(8192, true, 0))
         begin("sink 8k")
         run(t_sink(8192))
         begin("peer close")
@@ -166,7 +166,9 @@ main {
         begin("listen")
         run(t_listen())
         begin("bench down 32k")
-        run(t_source(32768, false))
+        run(t_source(32768, false, 0))
+        begin("no rx checksum 32k")
+        run(t_source(32768, true, socket.SO_NO_RX_CHECKSUM))
         begin("bench up 32k")
         run(t_sink(32768))
         begin("bench bidir 16k")
@@ -589,10 +591,20 @@ main {
 
     ; server sends n pattern bytes, then closes.  verify=false only counts
     ; the bytes (benchmark of the library alone).
-    sub t_source(uword n, bool verify) -> ubyte {
+    ; opt: an SO_* option to turn on first (skip when the driver has not got it)
+    sub t_source(uword n, bool verify, ubyte opt) -> ubyte {
         ubyte fd = open_ok(cmd_num("source", n))
         if fd == socket.INVALID_SOCKET
             return FAIL
+        if opt != 0 and not socket.set_option(fd, opt, true) {
+            if socket.errno == socket.EOPNOTSUPP {
+                det("not in this driver")
+                return SKIP
+            }
+            det("set_option: ")
+            det_errno()
+            return FAIL
+        }
         chk_pat = 0
         chk_errors = 0
         uword total = 0

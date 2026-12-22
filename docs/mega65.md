@@ -137,15 +137,17 @@ In `ETHML.BIN`:
 
 | CPU | What | Free |
 |---|---|---|
-| `$2000-$7377` | public jump table, state, two 1600-byte packet buffers, code | |
-| `$7378-$75FF` | | 648 bytes |
-| `$7600-$768F` | ML jump table and the routines after it | |
-| `$7690-$77BF` | | 304 bytes |
+| `$2000-$73CF` | public jump table, state, two 1600-byte packet buffers, code | |
+| `$73D0-$75FF` | | 560 bytes |
+| `$7600-$76B3` | ML jump table and the routines after it | |
+| `$76B4-$77BF` | | 268 bytes |
 | `$77C0-$77FF` | ML call staging area | |
 | `$7800-$7FFF` | | 2048 bytes |
 
-So about 2.9 KB for new code (as of December 2026, with the sockets,
-which took 572 bytes), against 93 bytes in the stock build.  New code past `$7800` needs its own `* = $7800` block,
+So about 2.8 KB for new code (as of December 2026, with the sockets,
+which took 572 bytes), against 11 bytes before the ML table and 121
+after it in the stock build: code that both builds have and that does
+not fit goes after the table (the receive DMA routine is there).  New code past `$7800` needs its own `* = $7800` block,
 since the ML table and the staging area sit in between.  Bank 1 has room
 after mega-ip at `$1F000-$1F7FF` (and more with fewer sockets), but
 only for what mega-ip reaches by pointer or DMA, like the rings.

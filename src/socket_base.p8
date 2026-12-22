@@ -36,6 +36,8 @@
 ;   driver_info() -> str                    driver / firmware identification
 ;   driver_status() -> str                  last raw status from the hardware (diagnostics)
 ;   driver_stats() -> str                   driver counters (diagnostics)
+;   set_option(fd, opt, on) -> bool         an SO_* option on or off; false with
+;                                           EOPNOTSUPP when the driver has not got it
 ;
 ; Helpers in this module (all drivers):
 ;   send_all(fd, buf, size) -> uword        send everything, returns bytes sent
@@ -127,6 +129,14 @@ socket {
     ubyte[MAX_SOCKETS] sock_type
     ubyte[MAX_SOCKETS] sock_handle      ; the driver's own socket number
     uword[MAX_SOCKETS] sock_port        ; local port: asked by bind(), then as bound
+    ubyte[MAX_SOCKETS] sock_opts        ; SO_* options in effect (set_option())
+
+    ; set_option()'s options
+    ; Received TCP data is not checked by its checksum (the hardware's own
+    ; checks stay): faster where a CPU sums it, for a stream from a machine
+    ; on the same LAN, where Ethernet's CRC already checks every frame.
+    ; Only the MEGA65 (mega-ip) has it.
+    const ubyte SO_NO_RX_CHECKSUM = $01
 
     ; jiffies the waiting helpers wait without progress
     uword timeout = 5 * 60
@@ -163,6 +173,7 @@ socket {
                 sock_type[fd] = socktype
                 sock_handle[fd] = $ff
                 sock_port[fd] = 0
+                sock_opts[fd] = 0
                 errno = EOK
                 return fd
             }
@@ -177,6 +188,25 @@ socket {
             return true
         errno = EBADF
         return false
+    }
+
+    ; Turn an SO_* option of the socket on or off, before or after connect().
+    ; False with EOPNOTSUPP when the driver (or its firmware) has not got it:
+    ; a program can always ask, and goes on as before if it is not there.
+    sub set_option(ubyte fd, ubyte opt, bool on) -> bool {
+        if not valid_fd(fd)
+            return false
+        if on
+            sock_opts[fd] |= opt
+        else
+            sock_opts[fd] &= ~opt
+        apply_options(fd)       ; the driver's: drops what it has not got
+        if on and sock_opts[fd] & opt != opt {
+            errno = EOPNOTSUPP
+            return false
+        }
+        errno = EOK
+        return true
     }
 
     sub free_fd(ubyte fd) {

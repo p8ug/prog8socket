@@ -31,6 +31,7 @@ namespace whatever the driver.
 | `close_all()` | Close every socket.  Use `defer socket.close_all()` after `init()`. |
 | `listen(fd, port) -> bool` | TCP server side, where the driver has it (`EOPNOTSUPP` otherwise). |
 | `accept(fd) -> fd` | Never waits: `EWOULDBLOCK` until a client has connected. |
+| `set_option(fd, opt, on) -> bool` | Turn an `SO_*` option on or off, before or after `connect()`; `sock_opts[fd]` holds the ones in effect.  False with `EOPNOTSUPP` when the driver has not got it, so a program can always ask.  `SO_NO_RX_CHECKSUM`: received TCP data is not checked by its checksum, for a stream on the LAN (only mega-ip, [drivers](drivers.md#mega-ip-mega65-ethernet)). |
 
 ## Sending and receiving
 
