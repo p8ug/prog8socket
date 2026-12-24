@@ -8,7 +8,7 @@ on 8-bit Commodore machines.
 | [Getting started](getting-started.md) | Adding the library to a program, compiler flags, a first program |
 | [API reference](api.md) | Every subroutine, constant and error code |
 | [MEGA65](mega65.md) | MEGA65 networking: the memory mega-ip takes, pitfalls, testing on the machine and in Xemu |
-| [Drivers](drivers.md) | Choosing a driver; the Ultimate (UCI), Calypso, ZiModem, WiC64, Meatloaf, MEGA65 (mega-ip) and RP6502 drivers: limits, firmware behavior, feature switches |
+| [Drivers](drivers.md) | Choosing a driver; the Ultimate (UCI), Calypso, ZiModem, WiC64, Meatloaf, MEGA65 (mega-ip), RP6502, WizFi360 (F256K2) and MicroKernel (F256K) drivers: limits, firmware behavior, feature switches |
 | [Serial design](serial-design.md) | The serial driver design (ZiModem, later SwiftLink), and ZiModem as seen on the X16 card |
 | [NETZI.BIN](netzi.md) | The Calypso `net.bin` API on the ZiModem card: one driver (and any Calypso program) for both X16 cards |
 | [Demos and tools](demos.md) | The example programs in `demo/`, the host side test servers and the test runs |
@@ -27,3 +27,5 @@ Supported hardware:
 | C64 | Meatloaf (IEC bus, FujiNet's "N:" device 16) | `socket_meatloaf` | Tested on a C64 Ultimate at 1 MHz (Lolin D32 Pro and Freenove S3 boards, stock and JiffyDOS KERNALs), TCP only, four connections; needs a firmware with the upstream fixes of December 2026 ([details](drivers.md#meatloaf-c64-iec-bus)); [chosen at compile time](drivers.md#choosing-a-driver) |
 | MEGA65 | Its Ethernet, with mega-ip (`ETHML.BIN`) | `socket_megaip` | Tested on a MEGA65 and in Xemu, TCP only, three connections |
 | RP6502 | Wi-Fi of a Pi Pico 2 W as the RIA | `socket_rp6502` | Tested on the machine (p8c only), TCP only, four connections |
+| Foenix/Wildbits F256K2 | Its WizFi360 Wi-Fi module | `socket_wizfi` | Tested on the machine (p8c only), TCP and UDP, four connections, 11 KB/s; the program must call the library often while data comes ([details](drivers.md#wizfi360-foenixwildbits-f256k2)) |
+| Foenix F256K, F256 Jr. | The MicroKernel's network (SLIP) | `socket_f256` | Not run on a machine yet (p8c only); [chosen at compile time](drivers.md#choosing-a-driver) |

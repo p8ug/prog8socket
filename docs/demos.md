@@ -4,11 +4,11 @@
 
 | Program | Targets | What it does |
 |---------|---------|--------------|
-| `main.p8` | C64, X16, MEGA65, RP6502 | Minimal example: connect to the echo service, send a line, print the echo |
+| `main.p8` | C64, X16, MEGA65, RP6502, F256 | Minimal example: connect to the echo service, send a line, print the echo |
 | `ntp.p8` | C64, X16 | Set the clock from an internet time server (SNTP over UDP) |
-| `nettest.p8` | C64, X16, MEGA65, RP6502 | The library's test suite, against `tools/nettestd.py` |
-| `netbench.p8` | C64, X16, MEGA65, RP6502 | TCP receive throughput |
-| `soak.p8` | C64, X16, MEGA65, RP6502 | Opens, uses and closes connections for a long time, to find leaks; stops on the stop key (`stopkey_platform.p8`: RUN/STOP, Escape on the RP6502).  On the X16 and RP6502 it also writes `soak.txt` (each result and failure); on the X16 it leaves a trail in golden RAM |
+| `nettest.p8` | C64, X16, MEGA65, RP6502, F256 | The library's test suite, against `tools/nettestd.py` |
+| `netbench.p8` | C64, X16, MEGA65, RP6502, F256 | TCP receive throughput |
+| `soak.p8` | C64, X16, MEGA65, RP6502, F256 | Opens, uses and closes connections for a long time, to find leaks; stops on the stop key (`stopkey_platform.p8`: RUN/STOP, Escape on the RP6502).  On the X16 and RP6502 it also writes `soak.txt` (each result and failure); on the X16 it leaves a trail in golden RAM |
 | `trailread.p8` | X16 | After a soak stopped (also after a reset): the soak's trail, and the ZiModem's open connections and free heap, to `trail.txt` |
 | `stream.p8` | C64, MEGA65 (the VIC and CIA) | Shows a text or bitmap video stream with sound from `tools/streamd.py` |
 | `ovltest.p8` | C64 (p8p8) | What works in p8p8's overlays (REU) and what they cost, see [overlays](overlays.md) |
@@ -118,6 +118,25 @@ monitor's prompt, which does not come while the ROM runs); the script
 goes by "Loading ROM" instead.  The results also go to `socket.txt` on
 the USB drive.  `make run-rp6502-soak SOAK_MINUTES=5` runs the soak the
 same way.
+
+## Running on an F256K2
+
+`make run-f256-nettest` builds `build/nettestf256.pgz` (p8c only, the
+WizFi360 driver), starts `tools/nettestd.py`, and runs the program over
+the machine's USB debug port with FoenixMgr (`foenixmgr run-pgz`),
+through `tools/f256_nettest.sh`:
+
+```
+FOENIXMGR=<directory of foenixmgr.ini> make run-f256-nettest
+```
+
+The `foenixmgr.ini` there names the debug port (`port=/dev/cu.usbserial-…`)
+and must have `cpu=65c02`: with `cpu=65816` the upload works and nothing
+starts (p8p8's `f256_hardware.md`).  Every access over the debug port
+resets the machine; the WizFi360 keeps its connection to the Wi-Fi.  The
+module must have a network saved (`AT+CWJAP_DEF`: [drivers](drivers.md#wizfi360-foenixwildbits-f256k2)).
+The `*f256k.pgz` builds (`make build/nettestf256k.pgz`) are the same
+programs for the F256K's MicroKernel.
 
 ## Running in Xemu
 

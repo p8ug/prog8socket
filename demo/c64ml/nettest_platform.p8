@@ -11,6 +11,9 @@ nettest_platform {
     str FILE_NAME = "socket.txt"
     const bool SKIP_BAD_HOST = false
 
+    ; true when the driver cannot tell a UDP peer's ports apart (F256K2)
+    const bool SKIP_UDP_PEER = false
+
     ; the most one recv() reads
     sub read_limit() -> uword {
         return socket.MAX_RECV

@@ -79,4 +79,31 @@ socket_features {
     ; (taken in only while no other connection is open).  Off: listen()
     ; fails with EOPNOTSUPP, and most of the code is left out.
     const bool MEGAIP_LISTEN = true
+
+    ; F256K and Jr. (socket_f256, the MicroKernel's stack): connections
+    ; open at once, 1 to 8.
+    ; Each has the kernel's socket (256 bytes) and a 512 byte receive
+    ; ring in main memory, so each one less saves 768 bytes.  A name
+    ; that is looked up needs one free while it is.
+    const ubyte F256_SOCKETS = 4
+
+    ; F256K (socket_f256): host names in connect(), looked up by DNS (the
+    ; kernel has no resolver: the driver asks a server by UDP).  Off: a
+    ; host must be a dotted address (EHOSTUNREACH for a name), and the
+    ; code is left out.
+    const bool F256_DNS = true
+
+    ; F256K (socket_f256): the DNS server, as a long (192.168.1.1 is $c0a80101).
+    ; 0: 8.8.8.8.  socket.fk_dns (its four bytes) set after init()
+    ; overrides it.
+    const long F256_DNS_SERVER = 0
+
+    ; WizFi360 (socket_wizfi, the F256K2): connections open at once, 1 to
+    ; 5 (the module's link ids)
+    const ubyte WIZFI_SOCKETS = 4
+
+    ; WizFi360: each connection's receive ring, a power of 2.  Nothing
+    ; holds the module back, so this is what may wait unread on a socket
+    ; (more is lost); recv() and a UDP datagram get up to 3 bytes less.
+    const uword WIZFI_RING = 2048
 }

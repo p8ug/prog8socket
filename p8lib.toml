@@ -10,6 +10,7 @@ replaceable = ["socket_features", "socket_platform"]
 c128   = ["src/c128"]
 c64    = ["src/c64"]
 cx16   = ["src/cx16"]
+f256   = ["src/f256"]
 mega65 = ["src/mega65"]
 rp6502 = ["src/rp6502"]
 

@@ -16,6 +16,9 @@ nettest_platform {
     ; socket.allow_names_old_fw set
     const bool SKIP_BAD_HOST = false
 
+    ; true when the driver cannot tell a UDP peer's ports apart (F256K2)
+    const bool SKIP_UDP_PEER = false
+
     ; the most one recv() reads now (MAX_RECV on the X16's drivers)
     sub read_limit() -> uword {
         return socket.MAX_RECV

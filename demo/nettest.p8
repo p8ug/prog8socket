@@ -1529,6 +1529,10 @@ main {
     sub t_udp_wrongport() -> ubyte {
         if not have_udp()
             return SKIP
+        if nettest_platform.SKIP_UDP_PEER {
+            det("the network hardware cannot tell a peer's ports apart")
+            return SKIP
+        }
         ubyte fd = udp_open(cfg.server, 0)
         if fd == socket.INVALID_SOCKET
             return FAIL
@@ -1589,6 +1593,10 @@ main {
     sub t_udp_multi() -> ubyte {
         if not have_udp()
             return SKIP
+        if nettest_platform.SKIP_UDP_PEER {
+            det("the network hardware cannot tell a peer's ports apart")
+            return SKIP
+        }
         ubyte[3] fds
         ubyte i
         for i in 0 to 2 {
