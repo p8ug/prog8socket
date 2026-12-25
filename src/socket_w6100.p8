@@ -716,11 +716,30 @@ socket {
         return $ff
     }
 
+    ; the next ephemeral port (49152-65535) that no open socket holds: the
+    ; counter comes back round every 16384 connections, and a port still
+    ; in use (a long lived connection, the listener) would give the same
+    ; four-tuple, and the connect would time out
     sub next_port() -> uword {
-        w6_next_port++
-        if w6_next_port < 49152
-            w6_next_port = 49152
-        return w6_next_port
+        repeat {
+            w6_next_port++
+            if w6_next_port < 49152
+                w6_next_port = 49152
+            if not port_in_use(w6_next_port)
+                return w6_next_port
+        }
+    }
+
+    sub port_in_use(uword port) -> bool {
+        if w6_lfd != $ff and w6_lport == port
+            return true
+        ubyte s
+        for s in 0 to 7 {
+            ubyte fd = w6_fd[s]
+            if fd < $fe and sock_port[fd] == port
+                return true
+        }
+        return false
     }
 
     ; "a.b.c.d" (ascii) into ip4

@@ -68,6 +68,7 @@ socket {
     uword[MAX_CONNECTIONS] fk_head          ; ring: where the next byte goes
     uword[MAX_CONNECTIONS] fk_tail          ;       where the next one comes from
     uword[MAX_CONNECTIONS] fk_sent          ; when the send queue last went out (jiffies)
+    uword[MAX_CONNECTIONS] fk_local         ; the slot's local port
 
     ubyte[4] fk_dns                         ; the DNS server
     ubyte[4] fk_address
@@ -457,11 +458,26 @@ socket {
         return $ff
     }
 
+    ; the next ephemeral port (49152-65535) that no open slot holds: the
+    ; counter comes back round every 16384 connections, and a port still
+    ; in use (a long lived connection) would give the same four-tuple
     sub next_port() -> uword {
-        fk_port++
-        if fk_port < 49152
-            fk_port = 49152
-        return fk_port
+        repeat {
+            fk_port++
+            if fk_port < 49152
+                fk_port = 49152
+            if not port_in_use(fk_port)
+                return fk_port
+        }
+    }
+
+    sub port_in_use(uword port) -> bool {
+        ubyte s
+        for s in 0 to MAX_CONNECTIONS - 1 {
+            if fk_kind[s] != 0 and fk_local[s] == port
+                return true
+        }
+        return false
     }
 
     sub open_udp(ubyte slot, uword ip4, uword local, uword remote) {
@@ -469,6 +485,7 @@ socket {
         fk_tail[slot] = 0
         f256.args.net.socket = sock_of(slot)
         f256.args.net.src_port = local
+        fk_local[slot] = local
         f256.args.net.dest_port = remote
         ubyte i
         for i in 0 to 3
@@ -482,7 +499,8 @@ socket {
         fk_head[slot] = 0
         fk_tail[slot] = 0
         f256.args.net.socket = sock_of(slot)
-        f256.args.net.src_port = next_port()
+        fk_local[slot] = next_port()
+        f256.args.net.src_port = fk_local[slot]
         f256.args.net.dest_port = remote
         ubyte i
         for i in 0 to 3

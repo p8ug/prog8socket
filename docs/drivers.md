@@ -755,8 +755,14 @@ its own, driven through its registers (`socket_w6100.p8`) over the K2's
 bridge to it (`f256/socket_w6100_port_platform.p8`).  p8c only, the
 default of the `f256` target.  Tested on an F256K2 (the chip's version
 $4661, 100 Mbit full duplex, 2026-12-24): nettest 36 pass, 0 fail, 2 skip
-(no server name given; no `SO_NO_RX_CHECKSUM`), and a 5 minute soak of
-10051 cycles (about 27 ms each) without a failure.
+(no server name given; no `SO_NO_RX_CHECKSUM`), and a 60 minute soak
+against a wired server of 403959 cycles (about 8 ms each) without a
+failure.
+
+- **Local ports are not reused while open**: `connect()` picks them from
+  49152-65535 in turn, and skips one an open socket or the listener
+  still holds.  Before that, the counter came back to a long lived
+  connection's port every 16384 connections, and that connect timed out.
 
 - **Fast**: TCP about 220-245 KB/s down and 280-330 KB/s up (32 KB in 6
   to 9 jiffies, so the figures are rough), both ways at once about 100
