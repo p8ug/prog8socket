@@ -10,11 +10,9 @@ nettest_platform {
 
     const bool SKIP_BAD_HOST = false
 
-    ; The F256K2's WizFi360 firmware cannot do two UDP things: it reports
-    ; every datagram as coming from the connected port (so other ports are
-    ; not filtered out), and UDP sockets to the same host and port share one
-    ; link.  The two tests of them skip (udp wrong port, udp multi 3).
-    const bool SKIP_UDP_PEER = true
+    ; the W6100 tells a UDP peer's ports apart (the WizFi360 cannot:
+    ; demo/f256wifi)
+    const bool SKIP_UDP_PEER = false
 
     ; the most one recv() reads (the connection's ring)
     sub read_limit() -> uword {

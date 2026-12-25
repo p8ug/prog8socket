@@ -106,4 +106,8 @@ socket_features {
     ; holds the module back, so this is what may wait unread on a socket
     ; (more is lost); recv() and a UDP datagram get up to 3 bytes less.
     const uword WIZFI_RING = 2048
+
+    ; W6100 (socket_w6100, the F256K2's wired Ethernet): connections open
+    ; at once, 1 to 7 (the chip's sockets; socket 7 asks DHCP and DNS)
+    const ubyte W6100_SOCKETS = 4
 }

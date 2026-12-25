@@ -122,20 +122,23 @@ same way.
 ## Running on an F256K2
 
 `make run-f256-nettest` builds `build/nettestf256.pgz` (p8c only, the
-WizFi360 driver), starts `tools/nettestd.py`, and runs the program over
+W6100 driver: wired Ethernet), starts `tools/nettestd.py`, and runs the program over
 the machine's USB debug port with FoenixMgr (`foenixmgr run-pgz`),
 through `tools/f256_nettest.sh`:
 
 ```
 FOENIXMGR=<directory of foenixmgr.ini> make run-f256-nettest
+FOENIXMGR=<directory of foenixmgr.ini> make run-f256wifi-nettest   # its WizFi360
 ```
 
 The `foenixmgr.ini` there names the debug port (`port=/dev/cu.usbserial-…`)
 and must have `cpu=65c02`: with `cpu=65816` the upload works and nothing
 starts (p8p8's `f256_hardware.md`).  Every access over the debug port
-resets the machine; the WizFi360 keeps its connection to the Wi-Fi.  The
-module must have a network saved (`AT+CWJAP_DEF`: [drivers](drivers.md#wizfi360-foenixwildbits-f256k2)).
-The `*f256k.pgz` builds (`make build/nettestf256k.pgz`) are the same
+resets the machine, not the network chips: the W6100 keeps the address
+DHCP gave it, the WizFi360 its connection to the Wi-Fi.  The W6100 needs
+the cable plugged in and a DHCP server; the WizFi360 a network saved
+(`AT+CWJAP_DEF`: [drivers](drivers.md#wizfi360-foenixwildbits-f256k2)).
+The `*f256wifi.pgz` builds are the programs for the WizFi360, the `*f256k.pgz` builds (`make build/nettestf256k.pgz`) are the same
 programs for the F256K's MicroKernel.
 
 ## Running in Xemu

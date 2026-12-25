@@ -89,7 +89,7 @@ SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
 SRCSM65 = $(COMMONSRCS) $(wildcard src/mega65/*.p8 demo/mega65/*.p8) $(CONFIG) $(M65FEATURES)
 SRCSRP  = $(COMMONSRCS) $(wildcard src/rp6502/*.p8 demo/rp6502/*.p8) $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-ml-nettest run-ml-soak run-ml-drive-soak run-ml-drive11-soak run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-rp6502-soak run-f256-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-ml-nettest run-ml-soak run-ml-drive-soak run-ml-drive11-soak run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-rp6502-soak run-f256-nettest run-f256wifi-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -129,9 +129,13 @@ build/%m65.prg: demo/%.p8 $(SRCSM65) | build
 build/%rp.rp6502: demo/%.p8 $(SRCSRP) | build
 	$(PCC) $(PCCARGSRP) -o $@ $<
 
-# the F256K2 (its WizFi360; p8c only)
+# the F256K2 (its W6100, wired Ethernet; p8c only)
 build/%f256.pgz: demo/%.p8 $(COMMONSRCS) $(wildcard src/f256/*.p8 demo/f256/*.p8) $(CONFIG) | build
 	$(PCC) -srcdirs build/gen:demo:demo/f256:src:src/f256 -asmlist -target f256 -o $@ $<
+
+# the F256K2's WizFi360 (Wi-Fi; p8c only)
+build/%f256wifi.pgz: demo/%.p8 $(COMMONSRCS) $(wildcard src/f256/*.p8 demo/f256/*.p8 demo/f256wifi/*.p8) $(CONFIG) | build
+	$(PCC) -srcdirs build/gen:demo:demo/f256wifi:demo/f256:src:src/f256 -asmlist -target f256 -o $@ $<
 
 # the F256K and Jr. (the MicroKernel's TCP and UDP; p8c only)
 build/%f256k.pgz: demo/%.p8 $(COMMONSRCS) $(wildcard src/f256/*.p8 demo/f256/*.p8 demo/f256k/*.p8) $(CONFIG) | build
@@ -217,10 +221,12 @@ check: $(CONFIG) $(M65FEATURES)
 		echo "check $$p (rp6502, p8c only)"; \
 		$(PCC) -check -srcdirs build/gen:demo:demo/rp6502:src:src/rp6502 -target rp6502 demo/$$p.p8 || exit 1; \
 	done
-	@# the F256K2's WizFi360 and the F256K's MicroKernel (p8c only: prog8c has no f256 target)
+	@# the F256K2's W6100 and WizFi360, the F256K's MicroKernel (p8c only: prog8c has no f256 target)
 	@for p in nettest main soak netbench; do \
 		echo "check $$p (f256, p8c only)"; \
 		$(PCC) -check -srcdirs build/gen:demo:demo/f256:src:src/f256 -target f256 demo/$$p.p8 || exit 1; \
+		echo "check $$p (f256wifi, p8c only)"; \
+		$(PCC) -check -srcdirs build/gen:demo:demo/f256wifi:demo/f256:src:src/f256 -target f256 demo/$$p.p8 || exit 1; \
 		echo "check $$p (f256k, p8c only)"; \
 		$(PCC) -check -srcdirs build/gen:demo:demo/f256k:demo/f256:src:src/f256 -target f256 demo/$$p.p8 || exit 1; \
 	done
@@ -292,9 +298,12 @@ run-rp6502-soak: build/soakrp.rp6502
 	PORT=$(PORT) LOG=build/soak.log TIMEOUT=$$(( $(SOAK_MINUTES) * 60 + 300 )) \
 		tools/rp6502_nettest.sh build/soakrp.rp6502 --soak-minutes $(SOAK_MINUTES)
 
-# the socket tests on an F256K2 (its WizFi360; tools/f256_nettest.sh, over
+# the socket tests on an F256K2 (its W6100; tools/f256_nettest.sh, over
 # the USB debug port with foenixmgr; FOENIXMGR names the directory of a
-# foenixmgr.ini with cpu=65c02)
+# foenixmgr.ini with cpu=65c02).  run-f256wifi-nettest: its WizFi360
+run-f256wifi-nettest: build/nettestf256wifi.pgz
+	PORT=$(PORT) tools/f256_nettest.sh build/nettestf256wifi.pgz
+
 run-f256-nettest: build/nettestf256.pgz
 	PORT=$(PORT) tools/f256_nettest.sh build/nettestf256.pgz
 

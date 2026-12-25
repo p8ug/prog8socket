@@ -14,10 +14,12 @@ The library's files, all in `src/`:
 | `socket_wic64.p8` | `socket` | The WiC64 driver (C64 user port, also VICE) |
 | `socket_meatloaf.p8` | `socket` | The Meatloaf driver (C64 IEC bus, FujiNet's "N:" device) |
 | `socket_megaip.p8` | `socket` | The MEGA65 driver (its Ethernet, with mega-ip; also Xemu) |
+| `socket_w6100.p8` | `socket` | The W6100 driver (the F256K2's wired Ethernet, with DHCP and DNS of its own; p8c only) |
 | `socket_wizfi.p8` | `socket` | The WizFi360 driver (the F256K2's Wi-Fi module, AT commands; p8c only) |
 | `socket_f256.p8` | `socket` | The F256K / Jr. driver (the MicroKernel's TCP and UDP); not run on a machine yet |
 | `socket_rp6502.p8` | `socket` | The Picocomputer 6502 driver (the RIA W's modems; p8c only) |
 | `cx16/socket_uart_platform.p8` | `socket_uart` | The X16 serial card's UART, used by the ZiModem driver |
+| `f256/socket_w6100_port_platform.p8` | `socket_w6100_port` | The F256K2's bridge to its W6100 (`$D8C0`), used by the W6100 driver |
 | `f256/socket_wizfi_port_platform.p8` | `socket_wizfi_port` | The F256K2's WizFi360 port (`$DD80`), used by the WizFi360 driver |
 | `socket_features.p8` | `socket_features` | Feature switches (below) |
 | `<target>/socket_platform.p8` | `socket_platform` | Imports the target's driver; platform constants |
@@ -39,13 +41,14 @@ the Calypso when there is one and the serial card otherwise.
 | C64 | WiC64 (user port), also emulated by VICE | `socket_wic64` |
 | C64 | Meatloaf on the IEC bus (device 16) | `socket_meatloaf` |
 | MEGA65 | Its Ethernet, with mega-ip (`ETHML.BIN`), also emulated by Xemu | `socket_megaip` |
+| F256K2 | Its W6100, wired Ethernet | `socket_w6100` |
 | F256K2 | Its WizFi360 Wi-Fi module | `socket_wizfi` |
 | F256K, F256 Jr. | The MicroKernel's network (ESP8266 Wi-Fi module or SLIP) | `socket_f256` |
 | RP6502 | Wi-Fi of a Pi Pico 2 W as the RIA (p8c only) | `socket_rp6502` |
 
 `socket_platform` imports each target's default: `socket_uci` on the C64
 and C128, `socket_calypso` on the X16, `socket_megaip` on the MEGA65,
-`socket_wizfi` on the F256 (the F256K2's WizFi360), `socket_rp6502` on
+`socket_w6100` on the F256 (the F256K2's wired Ethernet), `socket_rp6502` on
 the RP6502.  So a program that does `%import
 socket_platform` gets the default driver of the target it is compiled
 for.  To use another one:
@@ -76,7 +79,8 @@ for.  To use another one:
   (`demo/cx16zi/socket_platform.p8`, `PCCARGSCX16ZI` in the `Makefile`),
   the `*c64wic.prg` builds for the WiC64 (`demo/c64wic/`,
   `PCCARGSC64WIC`), the `*c64ml.prg` builds for Meatloaf
-  (`demo/c64ml/`, `PCCARGSC64ML`), and the `*f256k.pgz` builds for the
+  (`demo/c64ml/`, `PCCARGSC64ML`), the `*f256wifi.pgz` builds for the
+  F256K2's WizFi360 (`demo/f256wifi/`) and the `*f256k.pgz` builds for the
   F256K's MicroKernel (`demo/f256k/`).
   With p8lib, `socket_platform` is `replaceable` (like `socket_features`),
   so the project may have its own; put its directory under the target in
@@ -744,12 +748,73 @@ SSID`, `SET PASS`).
   at about 140 KB/s.
 - The emulator (`rp6502-emu`) has no network: `init()` gives `ENODEV`.
 
+## W6100: Foenix/Wildbits F256K2
+
+The F256K2's wired Ethernet, a WIZnet W6100: a chip with TCP and UDP of
+its own, driven through its registers (`socket_w6100.p8`) over the K2's
+bridge to it (`f256/socket_w6100_port_platform.p8`).  p8c only, the
+default of the `f256` target.  Tested on an F256K2 (the chip's version
+$4661, 100 Mbit full duplex, 2026-12-24): nettest 36 pass, 0 fail, 2 skip
+(no server name given; no `SO_NO_RX_CHECKSUM`), and a 5 minute soak of
+10051 cycles (about 27 ms each) without a failure.
+
+- **Fast**: TCP about 220-245 KB/s down and 280-330 KB/s up (32 KB in 6
+  to 9 jiffies, so the figures are rough), both ways at once about 100
+  KB/s; a UDP burst of 64 datagrams of 512 bytes 45 KB/s.
+- **DHCP and DNS are the driver's**: the chip has neither.  `init()` asks
+  a DHCP server (in about a second) when the chip has no address, which
+  is after it was powered on; a later program finds the address in the
+  chip and skips it.  The lease is not renewed.  Host names in
+  `connect()` are looked up with the DNS server DHCP named (8.8.8.8 when
+  it named none), which is kept in the chip too: in `SLDIPR`, the
+  socket-less commands' address, unused otherwise.  `init()` waits up to
+  `timeout` for the cable's link and fails with `ENETDOWN` without one, or
+  when no DHCP server answers.
+- **A MAC address of the driver's**: the chip has none of its own.
+  `init()` gives it `socket.w6_mac` (02:f2:56:4b:32:01, a locally
+  administered one) when it has none yet; set `w6_mac` before `init()`
+  (and power the K2 off and on) for another.  Two K2s on one network need
+  different ones.
+- `MAX_SEND` and `MAX_RECV` 2048 (a socket's buffers in the chip, 2 KB
+  each way; the bridge moves at most 2048 bytes at once).  A datagram is
+  sent whole, up to 1472 bytes (`EMSGSIZE` above).
+- `socket_features.W6100_SOCKETS` connections (4, at most 7: the chip's
+  sockets; socket 7 is DHCP's and DNS's).
+- UDP: one datagram per `recv()`, cut to the buffer with `EMSGSIZE`, from
+  the connected peer's address and port only (others are dropped: `skip`
+  in `driver_stats()`).  `connect()` to `0.0.0.0` takes datagrams from
+  anyone and sends to the last one heard from.  What does not fit in the
+  socket's 2 KB buffer is lost (nettest's UDP FLOOD: 5 of 64).
+- TCP: the peer's close is a half-close (`send()` still works);
+  `listen()` with one listener at a time, which takes one connection and
+  then listens again on another free socket.
+- `init()` closes the chip's sockets that an earlier program left open.
+
+How the chip was found to behave through the bridge (the driver copes):
+- `Sn_RX_RD` read back before the `RECV` that follows its write gave the
+  old value, so the driver keeps where it reads and where it writes
+  (`Sn_TX_WR` after `OPEN` is not the connection's: `CONNECT` sets it)
+  itself.
+- A peer's reply and its FIN can come between reading `Sn_RX_RSR` and
+  `Sn_SR`: `recv()` reads the size again before it gives the end.
+
+The bridge (machine facts, for the F256K2's library in p8p8 later): nine
+registers at `$D8C0`-`$D8C8` in I/O page 0 (`$F018C0` flat); `$D8C1`
+holds the SPI frame's control byte, whose block select picks the chip's
+common registers (`$00`), a socket's registers (`$08 + 32n`), its send
+buffer (`$10 + 32n`) or its receive buffer (`$18 + 32n`).  The rest is in
+the port file's header.
+
+`make run-f256-nettest` runs the tests on the machine (below, and
+[demos](demos.md)).
+
 ## WizFi360: Foenix/Wildbits F256K2
 
 The F256K2's Wi-Fi module, a WIZnet WizFi360, driven with its AT
 commands over the machine's port for it (two registers at `$DD80`, I/O
-page 0: `f256/socket_wizfi_port_platform.p8`).  p8c only, the default of
-the `f256` target.  Tested on an F256K2 (the module's AT version 1.1.2.0,
+page 0: `f256/socket_wizfi_port_platform.p8`).  p8c only.  Not the
+default (the K2's W6100 is, above): the `*f256wifi.pgz` builds use it
+(`demo/f256wifi/socket_platform.p8`).  Tested on an F256K2 (the module's AT version 1.1.2.0,
 2026-12-24): nettest 32 pass, 0 fail, 6 skip (two of them the module's
 UDP limits, below).
 
@@ -795,7 +860,7 @@ joins in a few seconds), and succeeds when the module answers.
     (nettest's UDP MULTI 3).
 
   Both tests skip there (`SKIP_UDP_PEER` in
-  `demo/f256/nettest_platform.p8`).
+  `demo/f256wifi/nettest_platform.p8`).
 - No half-close (when the peer closes, the module closes too), no
   `listen()` yet (the module has `AT+CIPSERVER`).
 - `init()` closes what an earlier program left open (`AT+CIPCLOSE=5`),
@@ -808,8 +873,8 @@ joins in a few seconds), and succeeds when the module answers.
   sends us all it had received (its `OK` can take seconds, and its
   `id,CLOSED` and `OK` must not be taken for the next connection's).
 
-`make run-f256-nettest` runs the tests on the machine (below, and
-[demos](demos.md)).
+`make run-f256wifi-nettest` runs the tests on the machine
+([demos](demos.md)).
 
 ## MicroKernel: Foenix F256K and Jr.
 
@@ -820,8 +885,8 @@ library (`f256.poll()` and its `on_net` hook).
 
 For the F256K and Jr. under the TinyCore MicroKernel, which has a small
 TCP and UDP stack of its own (over SLIP, to the F256K's ESP8266 or a
-serial line).  The F256K2's network modules are not the kernel's: its
-WizFi360 has a driver of its own (above).  Not the default: the
+serial line).  The F256K2's network chips are not the kernel's: its
+W6100 and WizFi360 have drivers of their own (above).  Not the default: the
 `*f256k.pgz` builds use it (`demo/f256k/socket_platform.p8`).
 
 - `MAX_SEND` 128 bytes: what a kernel socket holds unacknowledged.
@@ -865,6 +930,7 @@ a switch that is off is left out of the program:
 | `ZIMODEM_SOCKETS` | `4` | Connections the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card) can have open at once (`MAX_CONNECTIONS`), 1 to 4.  Each has a 512 byte receive ring in main memory: 2 saves 1 KB |
 | `ZIMODEM_BASE` | `0` | The address of the [ZiModem](#zimodem-commander-x16-serial--wifi-card) card's UART, e.g. `$9F80` (IO4).  0: `init()` looks for the modem from `$9F60` up, and each UART without one costs 4.6 seconds.  A program that sets `socket_uart.base` itself overrides it |
 | `ZIMODEM_SPEED` | `1` | The serial speed of the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card): 0 115200, 1 230400, 2 460800, 3 921600 baud.  230400 has passed a 30 minute soak; 460800 and up are faster but lose a command reply now and then |
+| `W6100_SOCKETS` | `4` | Connections the [W6100 driver](#w6100-foenixwildbits-f256k2) can have open at once, 1 to 7 |
 | `WIZFI_SOCKETS` | `4` | Connections the [WizFi360 driver](#wizfi360-foenixwildbits-f256k2) can have open at once, 1 to 5 |
 | `WIZFI_RING` | `2048` | The WizFi360 driver's receive ring of each connection (a power of 2): what may wait unread on a socket, as nothing holds the module back |
 | `F256_SOCKETS` | `4` | Connections of the [MicroKernel driver](#microkernel-foenix-f256k-and-jr), 1 to 8 (768 bytes each) |
