@@ -6,10 +6,16 @@
 ; blocks.  p8c (p8p8) only so far: the F256 is its only target.
 ;
 ; W6100 specifics:
-;   - 8 sockets of its own, each with registers and a 2 KB send and a
-;     2 KB receive buffer (the chip's defaults).  Sockets 0 to
-;     W6100_SOCKETS-1 are this driver's connections; socket 7 asks DHCP
-;     and DNS
+;   - 8 sockets of its own, each with registers and a send and a
+;     receive buffer.  Sockets 0 to W6100_SOCKETS-1 are this driver's
+;     connections; socket 7 asks DHCP and DNS.  The chip has 16 KB for
+;     each way: every send buffer is 2 KB (its default); socket 0, the
+;     first connection, receives into 8 KB, sockets 1-3 and 7 into 2 KB
+;     (init(), RX_KB; with W6100_SOCKETS above 4 every socket has 2 KB).  A bigger buffer is a bigger TCP window: with 2 KB
+;     a stream that was read in bursts (a video player waiting for the
+;     raster) stalled for seconds at a time
+;   - TCP acknowledges at once (Sn_MR's ND): with the chip's delayed
+;     acknowledgement a sender with a small window waits for it
 ;   - no DHCP and no DNS in the chip: init() asks a DHCP server over UDP
 ;     when the chip has no address yet (after power on), and connect()
 ;     looks names up with the DNS server DHCP named (or 8.8.8.8).  The
@@ -72,6 +78,12 @@ socket {
 
     const ubyte MR_TCP4 = $01
     const ubyte MR_UDP4 = $02
+    const ubyte MR_ND = $20                 ; TCP: no delayed acknowledgement
+    const uword Sn_RX_BSR = $0220
+    ; each socket's receive buffer in KB (16 together): socket 0 takes the
+    ; room of 4-6 when they are not connections, otherwise all have 2
+    ubyte[8] RX_KB = [8, 2, 2, 2, 0, 0, 0, 2]
+    ubyte[8] RX_KB_EVEN = [2, 2, 2, 2, 2, 2, 2, 2]
     const ubyte CR_OPEN = $01
     const ubyte CR_LISTEN = $02
     const ubyte CR_CONNECT = $04
@@ -136,9 +148,11 @@ socket {
             errno = ENODEV
             return false
         }
-        ; what an earlier program left open
-        for s in 0 to 7
+        ; what an earlier program left open; the receive buffers' sizes
+        for s in 0 to 7 {
             command(s, CR_CLOSE)
+            socket_w6100_port.write_byte(Sn_RX_BSR, sreg_block(s), if MAX_CONNECTIONS <= 4 RX_KB[s] else RX_KB_EVEN[s])
+        }
         get(SHAR, 0, 6)
         if (w6_tmp[0] | w6_tmp[1] | w6_tmp[2] | w6_tmp[3] | w6_tmp[4] | w6_tmp[5]) == 0 {
             socket_w6100_port.write_byte(NETLCKR, 0, $3a)
@@ -637,7 +651,7 @@ socket {
     sub open(ubyte s, ubyte mode, uword port) -> bool {
         command(s, CR_CLOSE)
         socket_w6100_port.write_byte(Sn_IRCLR, sreg_block(s), $ff)
-        socket_w6100_port.write_byte(Sn_MR, sreg_block(s), mode)
+        socket_w6100_port.write_byte(Sn_MR, sreg_block(s), if mode == MR_TCP4 mode | MR_ND else mode)
         set16(s, Sn_PORTR, port)
         command(s, CR_OPEN)
         ubyte want = if mode == MR_UDP4 SR_UDP else SR_INIT

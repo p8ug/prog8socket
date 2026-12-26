@@ -764,9 +764,10 @@ failure.
   still holds.  Before that, the counter came back to a long lived
   connection's port every 16384 connections, and that connect timed out.
 
-- **Fast**: TCP about 220-245 KB/s down and 280-330 KB/s up (32 KB in 6
-  to 9 jiffies, so the figures are rough), both ways at once about 100
-  KB/s; a UDP burst of 64 datagrams of 512 bytes 45 KB/s.
+- **Fast**: against a wired server TCP about 490 KB/s down and up (32 KB
+  in 4 jiffies, so the figures are rough), both ways at once about 280
+  KB/s; against one on Wi-Fi about 220-245 KB/s down and 280-330 KB/s up,
+  both ways at once about 100 KB/s; a UDP burst of 64 datagrams of 512 bytes 45 KB/s.
 - **DHCP and DNS are the driver's**: the chip has neither.  `init()` asks
   a DHCP server (in about a second) when the chip has no address, which
   is after it was powered on; a later program finds the address in the
@@ -781,8 +782,18 @@ failure.
   administered one) when it has none yet; set `w6_mac` before `init()`
   (and power the K2 off and on) for another.  Two K2s on one network need
   different ones.
-- `MAX_SEND` and `MAX_RECV` 2048 (a socket's buffers in the chip, 2 KB
-  each way; the bridge moves at most 2048 bytes at once).  A datagram is
+- **Socket 0 receives into 8 KB**: the chip has 16 KB for each way's
+  buffers.  With `W6100_SOCKETS` at 4 (the default), `init()` gives socket
+  0, the first connection, 8 KB to receive into, sockets 1-3 and 7 2 KB
+  each, and 4-6, unused, none; above 4 every socket has 2 KB.  Send buffers
+  are 2 KB each.  A bigger buffer is a bigger TCP window: P8TV's player,
+  which reads in bursts between waits for the raster, stalled for about 5
+  s at a time with 2 KB, and streams 440 KB/s without a stall with 8 KB.
+- **TCP acknowledges at once**: the driver sets the socket mode's ND bit
+  (no delayed ACK), so a sender with a small window does not wait for the
+  chip's delayed acknowledgement.
+- `MAX_SEND` and `MAX_RECV` 2048 (the bridge moves at most 2048 bytes at
+  once).  A datagram is
   sent whole, up to 1472 bytes (`EMSGSIZE` above).
 - `socket_features.W6100_SOCKETS` connections (4, at most 7: the chip's
   sockets; socket 7 is DHCP's and DNS's).
@@ -790,7 +801,7 @@ failure.
   the connected peer's address and port only (others are dropped: `skip`
   in `driver_stats()`).  `connect()` to `0.0.0.0` takes datagrams from
   anyone and sends to the last one heard from.  What does not fit in the
-  socket's 2 KB buffer is lost (nettest's UDP FLOOD: 5 of 64).
+  socket's receive buffer is lost (nettest's UDP FLOOD: 5 of 64).
 - TCP: the peer's close is a half-close (`send()` still works);
   `listen()` with one listener at a time, which takes one connection and
   then listens again on another free socket.
