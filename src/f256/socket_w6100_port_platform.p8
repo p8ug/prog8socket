@@ -54,6 +54,21 @@ socket_w6100_port {
     ; n (1-2048) bytes from the chip's address addr in block (the control
     ; byte: BSB << 3) to buf
     sub read(uword addr, ubyte block, uword buf, uword n) {
+        ubyte save = start_read(addr, block, n)
+        socket_w6100_fifo.fifo_in(buf, n)
+        @($0001) = save
+    }
+
+    ; the same to a 24-bit address (dest_lo, dest_bank) of the flat
+    ; memory: f256flat only (socket_w6100_fifo.far())
+    sub read_far(uword addr, ubyte block, uword dest_lo, ubyte dest_bank, uword n) {
+        ubyte save = start_read(addr, block, n)
+        socket_w6100_fifo.fifo_in_far(dest_lo, dest_bank, n)
+        @($0001) = save
+    }
+
+    ; a burst read started (I/O page 0 set): returns the page that was set
+    sub start_read(uword addr, ubyte block, uword n) -> ubyte {
         ubyte save = @($0001)
         @($0001) = 0
         setup(addr, block)
@@ -62,8 +77,7 @@ socket_w6100_port {
         @(CTRL) = ON | READ_BURST
         @(CTRL) = ON | READ_BURST | START
         wait()
-        socket_w6100_fifo.fifo_in(buf, n)
-        @($0001) = save
+        return save
     }
 
     ; n (1-2048) bytes from buf to the chip's address addr in block
@@ -151,6 +165,51 @@ _rest   ldx  cx16.r1L
         dex
         bne  -
 _done   rts
+        }}
+    }
+
+    ; true where fifo_in_far() is there: in the 65816's native mode with
+    ; flat memory (f256flat)
+    asmsub far() -> bool @A {
+        %asm {{
+        .if p8_f256_native != 0
+        lda  #1
+        .else
+        lda  #0
+        .endif
+        rts
+        }}
+    }
+
+    ; n bytes of the FIFO to the 24-bit address dest (bank: its top byte),
+    ; with the 65816's long indirect store.  Without native mode (f256) it
+    ; does nothing: far() is false there
+    asmsub fifo_in_far(uword dest @R0, ubyte bank @R1, uword n @R2) clobbers(A, X, Y) {
+        %asm {{
+        .if p8_f256_native != 0
+        .cpu "65816"
+        ldy  #0
+        ldx  cx16.r2H
+        beq  _rest
+_page   lda  $d8c8
+        sta  [cx16.r0],y
+        iny
+        bne  _page
+        inc  cx16.r0+1
+        bne  +
+        inc  cx16.r0+2
++       dex
+        bne  _page
+_rest   ldx  cx16.r2L
+        beq  _done
+-       lda  $d8c8
+        sta  [cx16.r0],y
+        iny
+        dex
+        bne  -
+_done
+        .endif
+        rts
         }}
     }
 

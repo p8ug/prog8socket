@@ -39,6 +39,7 @@ namespace whatever the driver.
 |------------|-------------|
 | `send(fd, buf, size) -> uword` | Up to `MAX_SEND` bytes; returns the count.  TCP: also allowed after the peer closed (half-close), if the hardware allows it. |
 | `recv(fd, buf, size) -> uword` | Never waits.  `n > 0`: bytes received; `0`: the peer closed (TCP) or an empty datagram (UDP); `SOCKET_ERROR` with `EWOULDBLOCK`: no data yet.  A datagram larger than `size` is cut off with `errno` `EMSGSIZE`. |
+| `recv_far(fd, dest, size) -> uword` | The W6100 driver on `f256flat` only (the F256K2 in the 65816's native mode): `recv()`, the bytes going from the chip straight to `dest`, a long: a 24-bit address of the flat memory, where they may cross a bank.  On `f256` it returns `SOCKET_ERROR` with `EINVAL`; the other drivers do not have it.  See [drivers](drivers.md#w6100-foenixwildbits-f256k2). |
 | `send_all(fd, buf, size) -> uword` | Send everything in `MAX_SEND` pieces; fewer than `size` means an error. |
 | `send_string(fd, str) -> uword` | Send a null terminated string (without the 0). |
 | `send_byte(fd, value) -> uword` | Send one byte. |

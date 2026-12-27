@@ -840,6 +840,15 @@ earlier program had left in the send buffer.  So the FIFO's two loops are
 a block of their own, `socket_w6100_fifo`, which stays in bank 0 when
 `socket_w6100_port` goes into an overlay: do not put it in one.
 
+`socket.recv_far(fd, dest, size)` receives to a 24-bit address of the
+flat memory (`dest`, a long) instead of a buffer: the bytes go from the
+FIFO straight there with the 65816's long indirect store (in
+`socket_w6100_fifo`, for the reason above), with no copy after.  P8TV's
+player receives its pictures that way: 320x180 at 8.5 fps instead of 6.2
+with a receive into a buffer and `farmem.copy`, the same as `f256`
+through the MMU's window.  On `f256` it is `SOCKET_ERROR` with `EINVAL`
+(the 65C02 has no long addresses; `socket_w6100_fifo.far()` is false).
+
 `make run-f256-nettest` runs the tests on the machine (below, and
 [demos](demos.md)).
 

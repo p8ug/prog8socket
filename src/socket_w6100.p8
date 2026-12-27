@@ -438,11 +438,39 @@ socket {
         if n > size
             n = size
         uword ptr = sreg16(slot, Sn_RX_RD)
-        socket_w6100_port.read(ptr, rx_block(slot), buf, n)
+        read_data(ptr, rx_block(slot), buf, n)
         set16(slot, Sn_RX_RD, ptr + n)
         command(slot, CR_RECV)
         errno = EOK
         return n
+    }
+
+    ; recv(), the bytes to a 24-bit address of the flat memory instead of
+    ; a buffer: the F256K2 in the 65816's native mode only (p8p8's f256flat
+    ; target), where they go from the chip's FIFO straight there.  On f256
+    ; SOCKET_ERROR with errno EINVAL.
+    sub recv_far(ubyte fd, long dest, uword size) -> uword {
+        if not socket_w6100_fifo.far() {
+            errno = EINVAL
+            return SOCKET_ERROR
+        }
+        w6_far_dest = dest
+        w6_far = true
+        uword n = recv(fd, 0, size)
+        w6_far = false
+        return n
+    }
+
+    long w6_far_dest
+    bool w6_far
+
+    ; received bytes from the chip's receive buffer to buf, or to
+    ; w6_far_dest for recv_far()
+    sub read_data(uword ptr, ubyte block, uword buf, uword n) {
+        if w6_far
+            socket_w6100_port.read_far(ptr, block, lsw(w6_far_dest), lsb(msw(w6_far_dest)), n)
+        else
+            socket_w6100_port.read(ptr, block, buf, n)
     }
 
     ; one datagram from the peer (or anyone, w6_any)
@@ -471,7 +499,7 @@ socket {
                 errno = EMSGSIZE
             }
             if n != 0
-                socket_w6100_port.read(w6_rd, rx_block(slot), buf, n)
+                read_data(w6_rd, rx_block(slot), buf, n)
             drop_datagram(slot, dlen)
             return n
         }
