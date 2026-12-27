@@ -128,6 +128,7 @@ through `tools/f256_nettest.sh`:
 
 ```
 FOENIXMGR=<directory of foenixmgr.ini> make run-f256-nettest
+FOENIXMGR=<directory of foenixmgr.ini> make run-f256flat-nettest   # 65816 native, flat memory
 FOENIXMGR=<directory of foenixmgr.ini> make run-f256wifi-nettest   # its WizFi360
 ```
 

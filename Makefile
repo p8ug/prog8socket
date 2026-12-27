@@ -89,7 +89,7 @@ SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
 SRCSM65 = $(COMMONSRCS) $(wildcard src/mega65/*.p8 demo/mega65/*.p8) $(CONFIG) $(M65FEATURES)
 SRCSRP  = $(COMMONSRCS) $(wildcard src/rp6502/*.p8 demo/rp6502/*.p8) $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-ml-nettest run-ml-soak run-ml-drive-soak run-ml-drive11-soak run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-rp6502-soak run-f256-nettest run-f256wifi-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check nettest run-nettest run-ml-nettest run-ml-soak run-ml-drive-soak run-ml-drive11-soak run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-rp6502-soak run-f256-nettest run-f256flat-nettest run-f256wifi-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -132,6 +132,11 @@ build/%rp.rp6502: demo/%.p8 $(SRCSRP) | build
 # the F256K2 (its W6100, wired Ethernet; p8c only)
 build/%f256.pgz: demo/%.p8 $(COMMONSRCS) $(wildcard src/f256/*.p8 demo/f256/*.p8) $(CONFIG) | build
 	$(PCC) -srcdirs build/gen:demo:demo/f256:src:src/f256 -asmlist -target f256 -o $@ $<
+
+# the F256K2 with flat memory: the 65816's native mode (target f256flat,
+# a 2x core; p8c only)
+build/%f256flat.pgz: demo/%.p8 $(COMMONSRCS) $(wildcard src/f256/*.p8 demo/f256/*.p8) $(CONFIG) | build
+	$(PCC) -srcdirs build/gen:demo:demo/f256:src:src/f256 -asmlist -target f256flat -o $@ $<
 
 # the F256K2's WizFi360 (Wi-Fi; p8c only)
 build/%f256wifi.pgz: demo/%.p8 $(COMMONSRCS) $(wildcard src/f256/*.p8 demo/f256/*.p8 demo/f256wifi/*.p8) $(CONFIG) | build
@@ -225,6 +230,8 @@ check: $(CONFIG) $(M65FEATURES)
 	@for p in nettest main soak netbench; do \
 		echo "check $$p (f256, p8c only)"; \
 		$(PCC) -check -srcdirs build/gen:demo:demo/f256:src:src/f256 -target f256 demo/$$p.p8 || exit 1; \
+		echo "check $$p (f256flat, p8c only)"; \
+		$(PCC) -check -srcdirs build/gen:demo:demo/f256:src:src/f256 -target f256flat demo/$$p.p8 || exit 1; \
 		echo "check $$p (f256wifi, p8c only)"; \
 		$(PCC) -check -srcdirs build/gen:demo:demo/f256wifi:demo/f256:src:src/f256 -target f256 demo/$$p.p8 || exit 1; \
 		echo "check $$p (f256k, p8c only)"; \
@@ -306,6 +313,10 @@ run-f256wifi-nettest: build/nettestf256wifi.pgz
 
 run-f256-nettest: build/nettestf256.pgz
 	PORT=$(PORT) tools/f256_nettest.sh build/nettestf256.pgz
+
+# the same in the 65816's native mode with flat memory (f256flat)
+run-f256flat-nettest: build/nettestf256flat.pgz
+	PORT=$(PORT) tools/f256_nettest.sh build/nettestf256flat.pgz
 
 # the socket tests on a MEGA65 over Ethernet (tools/m65_nettest.sh, with
 # etherload; ETHML.BIN on its SD card; SHIFT + POUND before each run)

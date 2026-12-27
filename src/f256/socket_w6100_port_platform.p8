@@ -62,7 +62,7 @@ socket_w6100_port {
         @(CTRL) = ON | READ_BURST
         @(CTRL) = ON | READ_BURST | START
         wait()
-        fifo_in(buf, n)
+        socket_w6100_fifo.fifo_in(buf, n)
         @($0001) = save
     }
 
@@ -72,7 +72,7 @@ socket_w6100_port {
         @($0001) = 0
         setup(addr, block)
         @(CTRL) = ON | WRITE_BURST
-        fifo_out(buf, n)
+        socket_w6100_fifo.fifo_out(buf, n)
         @(SIZE_LO) = lsb(n)
         @(SIZE_HI) = msb(n)
         @(CTRL) = ON | WRITE_BURST | START
@@ -121,6 +121,15 @@ socket_w6100_port {
             }
         }
     }
+}
+
+; The FIFO's loops, in a block of their own so that they stay in bank 0
+; when socket_w6100_port goes into an overlay on f256flat: run from code
+; in another bank, each read of the FIFO gives the byte before (the first
+; one twice), whether the address is absolute or long (K2, core 02020113,
+; 2026-12-26).  Writes and the other registers are right from any bank.
+socket_w6100_fifo {
+    %option ignore_unused
 
     asmsub fifo_in(uword buf @R0, uword n @R1) clobbers(A, X, Y) {
         %asm {{

@@ -822,6 +822,24 @@ common registers (`$00`), a socket's registers (`$08 + 32n`), its send
 buffer (`$10 + 32n`) or its receive buffer (`$18 + 32n`).  The rest is in
 the port file's header.
 
+**Flat memory (`f256flat`).**  The same driver builds for p8p8's
+`f256flat` target, the 65816 in native mode with the 2 MB flat (a 2x
+core): `build/%f256flat.pgz`, `make run-f256flat-nettest`.  On the K2
+(core 02020113, 2026-12-26) nettest against the wired server gave the
+same results as `f256` (34 pass; REFUSED and RESET MID-DOWNLOAD fail
+against Windows only) and the same speed, 490 KB/s each way.  It is no
+faster because the bridge's FIFO is one register read a byte at a time.
+With `%overlay 1, socket, socket_w6100_port` the driver's 8.9 KB of
+code go into bank 1, out of the 48 KB below `$c000`, also at the same
+speed.  One thing about the bridge only shows there: **read from code
+outside bank 0, the FIFO (`$D8C8`) gives the byte before**, the first
+one twice, with absolute and long addresses alike (and `$F018C8` does not
+empty the FIFO at all).  Every 16-bit register then read as two equal
+bytes, and a connection's first send went out with up to 2 KB of what an
+earlier program had left in the send buffer.  So the FIFO's two loops are
+a block of their own, `socket_w6100_fifo`, which stays in bank 0 when
+`socket_w6100_port` goes into an overlay: do not put it in one.
+
 `make run-f256-nettest` runs the tests on the machine (below, and
 [demos](demos.md)).
 
