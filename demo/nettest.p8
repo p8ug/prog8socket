@@ -117,6 +117,8 @@ main {
         run(t_halfclose())
         begin("no data")
         run(t_nodata())
+        begin("idle polls")
+        run(t_idle())
         begin("refused")
         run(t_refused())
         begin("bad host")
@@ -756,6 +758,57 @@ main {
         }
         if socket.recv_wait(fd, rxbuf, 100) != 0 {
             det(", no eof")
+            return FAIL
+        }
+        return PASS
+    }
+
+    ; recv() over and over for 3 seconds with nothing arriving, as a
+    ; terminal does: how many calls, and how many of the machine's regular
+    ; interrupts came meanwhile (a driver that keeps them off too much
+    ; loses keys: Meatloaf's on the IEC bus did)
+    sub t_idle() -> ubyte {
+        const uword JIFFIES = 180
+        ubyte fd = open_ok(cmd_num("hold", 4000))
+        if fd == socket.INVALID_SOCKET
+            return FAIL
+        uword polls = 0
+        uword i0 = nettest_platform.irq_ticks()
+        uword t0 = socket.jiffies()
+        while socket.jiffies() - t0 < JIFFIES {
+            uword n = socket.recv(fd, rxbuf, 100)
+            if n != socket.SOCKET_ERROR or socket.errno != socket.EWOULDBLOCK {
+                det("recv ")
+                detn(n)
+                det(" ")
+                det_errno()
+                return FAIL
+            }
+            polls++
+        }
+        uword irqs = nettest_platform.irq_ticks() - i0
+        uword jiffies = socket.jiffies() - t0
+        detn(polls)
+        det(" polls in ")
+        detn(jiffies)
+        det(" jif")
+        if nettest_platform.IRQ_TICKS {
+            det(", ")
+            detn(irqs)
+            det(" interrupts")
+        }
+        if socket.recv_line(fd, line, len(line) - 1) == socket.SOCKET_ERROR or strings.compare(line, iso:"BYE") != 0 {
+            det(", no bye: ")
+            det_errno()
+            return FAIL
+        }
+        if socket.recv_wait(fd, rxbuf, 100) != 0 {
+            det(", no eof")
+            return FAIL
+        }
+        ; fewer than half: keys get lost
+        if nettest_platform.IRQ_TICKS and irqs < jiffies / 2 {
+            det(": too few")
             return FAIL
         }
         return PASS

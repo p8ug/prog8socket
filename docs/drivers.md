@@ -495,6 +495,53 @@ Ultimate at 1 MHz, with Meatloaf's firmware of 2026-12-18.
   time in nettest.  `init()` switches the library's clock to CIA 2's
   timers (`socket_clock.use_cia()`, `src/c64/socket_clock_platform.p8`):
   no RS-232 through the KERNAL with this driver.
+- **Keys and interrupts:** the KERNAL's serial routines read CIA 1's
+  interrupt register to time their handshakes, which takes the timer's
+  interrupt away when it was due: with `recv()` called over and over
+  and nothing arriving (a terminal), 52 of 182 interrupts came, up to
+  0.3 s apart, and keys typed in a gap were lost.  So the driver stays
+  off the bus when it can (2026-12-29: 174 of 180):
+  - `recv()` says `EWOULDBLOCK` without asking the device unless data
+    may be there.  The device pulses SRQ (CIA 1's FLAG, `$DC0D` bit 4)
+    every 10 ms while data waits on a channel; the driver reads the flag
+    at each `recv()`, and a routine of its own before the program's at
+    `CINV` (while there is a connection) notes a pulse that the
+    interrupt's own read of the register would take away.
+  - SRQ only saves asking, it is not relied on: the device is asked
+    anyway every 30 jiffies (`ASK_CLOSED`; SRQ does not tell of a close,
+    so a close is seen up to half a second late), and every 6
+    (`ASK_EVERY`) as long as no SRQ was ever seen (the line is not
+    wired on every cable) or the driver's routine at `CINV` does not
+    run (a program that set the vector after `connect()` without
+    calling the one that was there).
+  - `send()` asks for the status first only when the last answer is 30
+    jiffies old: a `send()` right after the peer closed can take up to
+    half a second of bytes without an error, and the next `recv()` says
+    closed.
+  - Within a transfer, every 16 bytes, the interrupt's routine is run
+    from the driver when none came for two jiffies.  A program's own
+    routine at `CINV` is so called from the main program too, between
+    two bytes, up to 30 times a second.
+  - The driver's routine reads `$DC0D` before the program's, which
+    clears it: what it read is in `socket.cia1_icr`, for a program's
+    routine that looks there for which interrupt came.  When the driver
+    reads the register itself and finds the timer's interrupt due, it
+    runs the interrupt's routine only if that interrupt is on (bit 7):
+    with Prog8's raster interrupt (`sys.set_rasterirq()`, which turns
+    the timer's off) the timer's bit is set every jiffy all the same.
+  - The routine is the block `socket_meatloaf_irq`, which must stay in
+    main memory: with `socket` in an overlay, leave this block out of it.
+  - A program that takes its own routine out of `CINV` again while
+    connected, by putting back the address it found, is fine; one that
+    put its routine there before `connect()` and takes it out after
+    removes the driver's too (then the device is asked every 6 jiffies).
+  - 32 KB down went from 3.3 to 3.1 KB/s with this (the interrupts that
+    now come take their time), up stayed at 2.6.
+  - **A 1581 on the same bus** can lock up when it is written to while
+    data waits on a connection: SRQ is its fast serial clock, and the
+    device pulses it whatever the bus is doing (seen with p8term, a
+    capture to a file; a 1541 has no SRQ).  That is the firmware's to
+    fix; until then read what waits before writing to such a drive.
 - The device keeps its channels across programs: `init()` closes the
   driver's channels.
 - **Short status replies:** on a busy bus a status reply sometimes

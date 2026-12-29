@@ -149,6 +149,13 @@ socket {
     ; lost and the driver's transfer times out.  The other drivers do not
     ; use it.
     ubyte @shared cia2_icr
+    ; C64, the Meatloaf driver: CIA 1's interrupt flags ($DC0D) that the
+    ; driver read, ORed in.  Its routine at CINV reads $DC0D before the
+    ; program's (to see SRQ, bit 4), and that clears the register: a
+    ; program's interrupt routine that looks there for which interrupt it
+    ; was looks here instead (and clears what it handled).  The other
+    ; drivers do not set it.
+    ubyte @shared cia1_icr
 
     ; The clock of the timeouts, in jiffies: the target's own
     ; (socket_clock_platform.p8 in its directory)

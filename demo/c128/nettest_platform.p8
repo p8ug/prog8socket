@@ -19,4 +19,12 @@ nettest_platform {
     sub read_limit() -> uword {
         return socket.max_read
     }
+
+    ; IRQ_TICKS: irq_ticks() counts the machine's regular interrupt, the one
+    ; that reads the keyboard ("idle polls": how many of them still come
+    ; while recv() is called over and over)
+    const bool IRQ_TICKS = true
+    sub irq_ticks() -> uword {
+        return cbm.RDTIM16()
+    }
 }

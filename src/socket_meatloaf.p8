@@ -28,6 +28,17 @@
 ;     done.  No UDP, no listen(), no half-close here (the device has
 ;     "udp://" and a TCP server, not used yet)
 ;   - the URL and the commands are PETSCII: the device converts them
+;   - the KERNAL's serial routines wait by reading CIA 1's interrupt
+;     register, which drops the timer's interrupt: with one request after
+;     another only a quarter of them arrived, up to 0.3 s apart, and keys
+;     typed then were lost.  So recv() asks the device only when there may
+;     be something (ready()): the device pulls SRQ, CIA 1's FLAG, every
+;     10 ms while data waits (look() reads the flag, and irq(), before
+;     the program's interrupt routine, notes one that the interrupt would
+;     take away).  SRQ is not all: the device is asked anyway every
+;     ASK_CLOSED jiffies, as SRQ does not tell of a close, and every
+;     ASK_EVERY while SRQ was never seen or irq() does not run.  And
+;     within a transfer tick() does the interrupt that did not come
 ;   - the device keeps its channels across programs: init() closes this
 ;     driver's channels, in case a program before left them open
 ;
@@ -81,6 +92,20 @@ socket {
     str info_buffer = "meatloaf iec 16"
     str status_buffer = "?" * 63
     str stats_buffer = "?" * 64
+
+    ; when to ask the device (ready()); times are socket_clock's
+    bool[MAX_CONNECTIONS] ch_more               ; ask at once
+    uword[MAX_CONNECTIONS] ch_empty             ; when a recv() last got nothing
+    uword[MAX_CONNECTIONS] ch_seen              ; when it was last known to be connected
+    ubyte @shared srq                           ; SRQ since the last look, not 0
+    bool srq_works                              ; there was one: the line is connected
+    const ubyte ASK_EVERY = 6                   ; jiffies, while SRQ was never seen
+    const ubyte ASK_CLOSED = 30                 ; with it: SRQ does not tell of a close
+
+    bool @shared hooked
+    ubyte @shared irq_ran                       ; irq() ran since the last look, not 0
+    uword irq_seen                              ; when that was last so
+    ubyte @shared irq_at                        ; the last interrupt, CIA 2's timer B
 
     ; diagnostics (driver_stats())
     uword ml_status_calls
@@ -190,6 +215,8 @@ socket {
             errno = EMFILE
             return false
         }
+        hook()
+        defer unhook()                          ; (when it did not connect)
         ; "tcp://host:port" in PETSCII
         void strings.copy("tcp://", ml_url)
         ubyte n = strings.length(ml_url)
@@ -232,6 +259,8 @@ socket {
         }
         ch_used[c] = true
         ch_fd[c] = fd
+        ch_more[c] = true
+        ch_seen[c] = socket_clock.jiffies()
         sock_handle[fd] = c
         sock_state[fd] = STATE_CONNECTED
         errno = EOK
@@ -265,17 +294,20 @@ socket {
         }
         ubyte c = sock_handle[fd]
         ; the device takes the bytes even when the connection is gone, so
-        ; ask first
-        if not status(c) {
-            errno = EIO
-            return SOCKET_ERROR
-        }
-        if not st_valid or st_bytes[2] == 0 {
-            if st_valid and st_bytes[3] == ML_RESET
-                errno = ECONNRESET
-            else
-                errno = ENOTCONN
-            return SOCKET_ERROR
+        ; ask first, when that was not just seen
+        if socket_clock.jiffies() - ch_seen[c] >= ASK_CLOSED {
+            if not status(c) {
+                errno = EIO
+                return SOCKET_ERROR
+            }
+            if not st_valid or st_bytes[2] == 0 {
+                if st_valid and st_bytes[3] == ML_RESET
+                    errno = ECONNRESET
+                else
+                    errno = ENOTCONN
+                return SOCKET_ERROR
+            }
+            ch_seen[c] = socket_clock.jiffies()
         }
         cbm.CLEARST()
         void cbm.CHKOUT(LFN_FIRST + c)
@@ -291,7 +323,7 @@ socket {
         return size
     }
 
-    ; Never waits (but asking the device takes a moment).  Returns the
+    ; Never waits (but asking the device takes a moment: ready()).  Returns the
     ; number of bytes received, 0 when the peer closed, or SOCKET_ERROR
     ; with errno EWOULDBLOCK when there is no data yet.
     sub recv(ubyte fd, uword buf, uword size) -> uword {
@@ -310,6 +342,10 @@ socket {
             return SOCKET_ERROR
         }
         ubyte c = sock_handle[fd]
+        if not ready(c) {
+            errno = EWOULDBLOCK
+            return SOCKET_ERROR
+        }
         if size > MAX_RECV
             size = MAX_RECV
         ml_reads++
@@ -318,9 +354,13 @@ socket {
         uword got = get(buf, size)
         cbm.CLRCHN()
         if got != 0 {
+            ; (all of it, up to EOI: SRQ comes when there is more)
+            ch_more[c] = got == size or not srq_works
+            ch_seen[c] = socket_clock.jiffies()
             errno = EOK
             return got
         }
+        ch_more[c] = false
         ; nothing came: the end, or no data yet?
         if not status(c) {
             errno = EIO
@@ -328,6 +368,7 @@ socket {
         }
         if st_valid and ch_avail[c] != 0 {
             ; it came in meanwhile
+            ch_more[c] = true
             errno = EWOULDBLOCK
             return SOCKET_ERROR
         }
@@ -338,6 +379,8 @@ socket {
             return 0
         }
         ml_empty++
+        ch_empty[c] = socket_clock.jiffies()
+        ch_seen[c] = ch_empty[c]
         errno = EWOULDBLOCK
         return SOCKET_ERROR
     }
@@ -353,6 +396,7 @@ socket {
                 cbm.CLOSE(LFN_FIRST + c)
                 ch_used[c] = false
                 ch_avail[c] = 0
+                unhook()
             }
         }
         free_fd(fd)
@@ -371,6 +415,148 @@ socket {
             return INVALID_SOCKET
         errno = EOPNOTSUPP
         return INVALID_SOCKET
+    }
+
+    ; ------------------------------------------------------------------
+    ; the interrupt
+    ; ------------------------------------------------------------------
+
+    ; may there be something on channel c?  Asking keeps the bus, and the
+    ; interrupts, busy for some 30 ms
+    sub ready(ubyte c) -> bool {
+        look()
+        if srq != 0 {
+            srq = 0
+            srq_works = true
+            ubyte i
+            for i in 0 to MAX_CONNECTIONS - 1
+                ch_more[i] = true               ; (it does not say which)
+        }
+        if ch_more[c]
+            return true
+        uword now = socket_clock.jiffies()
+        if irq_ran != 0 {
+            irq_ran = 0
+            irq_seen = now
+        }
+        ; SRQ is believed only while irq() runs: a program that took the
+        ; vector away gets the faster asking back
+        if srq_works and now - irq_seen < ASK_CLOSED
+            return now - ch_empty[c] >= ASK_CLOSED
+        return now - ch_empty[c] >= ASK_EVERY
+    }
+
+    ; irq() before the interrupt routine that is there, while there is a
+    ; connection.  A program that sets the vector after that takes it away:
+    ; then ready() asks every ASK_CLOSED or ASK_EVERY, and tick() goes on
+    sub hook() {
+        if hooked
+            return
+        hooked = true
+        srq = 0
+        sys.set_irqd()
+        %asm {{
+            lda  cbm.CINV
+            sta  p8b_socket_meatloaf_irq.p8s_irq._next+1
+            lda  cbm.CINV+1
+            sta  p8b_socket_meatloaf_irq.p8s_irq._next+2
+            lda  #<p8b_socket_meatloaf_irq.p8s_irq
+            sta  cbm.CINV
+            lda  #>p8b_socket_meatloaf_irq.p8s_irq
+            sta  cbm.CINV+1
+            lda  $dd06
+            sta  p8v_irq_at
+        }}
+        sys.clear_irqd()
+    }
+
+    sub unhook() {
+        if not hooked
+            return
+        ubyte c
+        for c in 0 to MAX_CONNECTIONS - 1 {
+            if ch_used[c]
+                return
+        }
+        %asm {{
+            sei
+            lda  cbm.CINV
+            cmp  #<p8b_socket_meatloaf_irq.p8s_irq
+            bne  +
+            lda  cbm.CINV+1
+            cmp  #>p8b_socket_meatloaf_irq.p8s_irq
+            bne  +
+            lda  p8b_socket_meatloaf_irq.p8s_irq._next+1
+            sta  cbm.CINV
+            lda  p8b_socket_meatloaf_irq.p8s_irq._next+2
+            sta  cbm.CINV+1
+            lda  #0
+            sta  p8v_hooked
++           cli
+        }}
+    }
+
+    ; between two bytes: when no interrupt has come for two jiffies, what it
+    ; does is done here, as if it had
+    asmsub tick() clobbers(A,X,Y) {
+        %asm {{
+            lda  p8v_hooked
+            beq  _done
+            lda  p8v_irq_at
+            sec
+            sbc  $dd06                          ; (it counts down)
+            cmp  #2
+            bcc  _done
+            jmp  p8s_fire
+_done       rts
+        }}
+    }
+
+    ; SRQ now, without waiting for the next interrupt to note it: CIA 1's
+    ; interrupt register is read here (and what it held ORed into
+    ; cia1_icr).  That takes the timer's interrupt away when it was just
+    ; due and turned on, so then its routine is run from here
+    asmsub look() clobbers(A,X,Y) {
+        %asm {{
+            lda  p8v_hooked
+            beq  _done
+            php
+            sei
+            lda  $dc0d
+            plp
+            tax
+            ora  p8v_cia1_icr
+            sta  p8v_cia1_icr
+            txa
+            and  #$10
+            beq  +
+            sta  p8v_srq
++           txa                                 ; the timer's, and it was on (bit 7:
+            and  #$81                           ; one that is on; Prog8's raster
+            cmp  #$81                           ; interrupt turns the timer's off)
+            bne  _done
+            jmp  p8s_fire
+_done       rts
+        }}
+    }
+
+    ; the interrupt's routine, as if the interrupt had come
+    asmsub fire() clobbers(A,X,Y) {
+        %asm {{
+            lda  $dd06
+            sta  p8v_irq_at
+            lda  #>_done
+            pha
+            lda  #<_done
+            pha
+            php
+            sei
+            pha
+            pha
+            pha
+            jmp  (cbm.CINV)                     ; its rti comes back to _done
+_done       rts
+        }}
     }
 
     ; ------------------------------------------------------------------
@@ -411,6 +597,7 @@ socket {
         uword p = ml_cmd
         while @(p) != 0 {
             cbm.CHROUT(ascii2pet(@(p)))
+            tick()
             p++
         }
         cbm.CLRCHN()
@@ -430,6 +617,7 @@ socket {
             st_bytes[st_count] = cbm.CHRIN()
             st_count++
             st_kernal = cbm.READST()
+            tick()
             if st_kernal != 0
                 break
         }
@@ -467,6 +655,8 @@ socket {
     sub put(uword buf, uword n) {
         repeat n {
             cbm.CHROUT(@(buf))
+            if lsb(buf) & 15 == 0               ; (16 bytes take some 5 ms)
+                tick()
             buf++
         }
     }
@@ -479,6 +669,8 @@ socket {
         repeat n {
             @(buf) = cbm.CHRIN()
             ubyte st = cbm.READST()
+            if lsb(buf) & 15 == 0               ; (16 bytes take some 5 ms)
+                tick()
             if st & (ST_TIMEOUT_READ | ST_NO_DEVICE) != 0
                 return got
             buf++
@@ -487,5 +679,32 @@ socket {
                 return got
         }
         return got
+    }
+}
+
+; the driver's routine at CINV (socket.hook()), in a block of its own: it
+; must stay in main memory, so put socket in an overlay if need be, never
+; this block.  It notes SRQ (CIA 1's FLAG) before the interrupt's own read
+; of $DC0D takes it away, ORs what it read into socket.cia1_icr for the
+; program's routine, and goes on to the routine that was there
+socket_meatloaf_irq {
+    %option ignore_unused
+
+    asmsub irq() {
+        %asm {{
+            lda  $dc0d
+            tax
+            ora  p8b_socket.p8v_cia1_icr
+            sta  p8b_socket.p8v_cia1_icr
+            txa
+            and  #$10
+            beq  +
+            sta  p8b_socket.p8v_srq
++           lda  $dd06
+            sta  p8b_socket.p8v_irq_at
+            lda  #1
+            sta  p8b_socket.p8v_irq_ran
+_next       jmp  $ffff
+        }}
     }
 }

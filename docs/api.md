@@ -14,6 +14,7 @@ namespace whatever the driver.
 | `SOCKET_ERROR` (`$ffff`) | returned by the `uword` functions on failure |
 | `errno` | why the last call failed; `strerror(errno)` is the text |
 | `timeout` | jiffies (1/60 s) the waiting helpers wait without progress; default `5 * 60` |
+| `cia1_icr` | C64, the Meatloaf driver: CIA 1's interrupt flags (`$DC0D`) that the driver read, ORed in.  Its routine at `CINV` reads the register before the program's: a program's interrupt routine that looks at `$DC0D` for which interrupt came looks here instead, and clears what it handled ([drivers](drivers.md#meatloaf-c64-iec-bus)) |
 | `cia2_icr` | C64: CIA 2's interrupt flags (`$DD0D`) that the program's own interrupt routine read, ORed in; the WiC64 driver's handshake is one of them ([drivers](drivers.md#wic64-c64-user-port)) |
 | `jiffies() -> uword` | The clock of the timeouts: the KERNAL's jiffy clock, on the MEGA65 a count of frames (its KERNAL has no jiffy clock) |
 | `MAX_CONNECTIONS` | connections the hardware can have open at once (at most `MAX_SOCKETS`): 8 on the Ultimate, 4 on the Calypso |
