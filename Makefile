@@ -89,7 +89,7 @@ SRCSCX16= $(COMMONSRCS) $(wildcard src/cx16/*.p8 demo/cx16/*.p8) $(CONFIG)
 SRCSM65 = $(COMMONSRCS) $(wildcard src/mega65/*.p8 demo/mega65/*.p8) $(CONFIG) $(M65FEATURES)
 SRCSRP  = $(COMMONSRCS) $(wildcard src/rp6502/*.p8 demo/rp6502/*.p8) $(CONFIG)
 
-.PHONY: all build check nettest run-nettest run-ml-nettest run-ml-soak run-ml-drive-soak run-ml-drive11-soak run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-rp6502-soak run-f256-nettest run-f256flat-nettest run-f256wifi-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
+.PHONY: all build check bins check-bins nettest run-nettest run-ml-nettest run-ml-soak run-ml-drive-soak run-ml-drive11-soak run-vice-nettest run-vice-soak run-xemu-nettest run-xemu-soak run-m65-nettest run-m65-soak run-rp6502-nettest run-rp6502-soak run-f256-nettest run-f256flat-nettest run-f256wifi-nettest run-nettestovl run-nettestovl2 run-ovltest run-xmemtest run-xmemtestovl run-bigread run-soak run-ntp run-stream push-to-c64u push-nk-to-c64u FORCE
 
 all: build $(PROGS) disk
 
@@ -176,11 +176,26 @@ build/NETZI.BIN: netzi/netzi_front.asm $(NETZISRCS) | build
 	@test $$(wc -c < build/netzi_front.bin) -eq 256 || { echo "netzi_front.bin is not 256 bytes"; exit 1; }
 	cat build/netzi_front.bin build/netzi_lib.bin > $@
 
+# bin/ holds both files built, for programs that hand them out without
+# 64tass or mega-ip (bin/README.md).  "make bins" copies new builds there;
+# check-bins (part of check) builds them again and fails when bin/'s
+# differ.  ETHML.BIN only where MEGAIP_DIR has mega-ip, at ETHML_COMMIT
+ETHML_COMMIT = 9a22d06
+bins: build/ETHML.BIN build/NETZI.BIN
+	cp build/ETHML.BIN build/NETZI.BIN bin/
+
+check-bins: build/NETZI.BIN
+	@cmp -s build/NETZI.BIN bin/NETZI.BIN || { echo "bin/NETZI.BIN is not what netzi/ builds: make bins"; exit 1; }
+	@if test -f $(MEGAIP_DIR)/src/eth.asm; then \
+		$(MAKE) -s build/ETHML.BIN MEGAIP_DIR=$(MEGAIP_DIR) && \
+		{ cmp -s build/ETHML.BIN bin/ETHML.BIN || { echo "bin/ETHML.BIN is not what $(MEGAIP_DIR) builds (at $$(git -C $(MEGAIP_DIR) rev-parse --short HEAD), bin/ is $(ETHML_COMMIT)): make bins, and ETHML_COMMIT"; exit 1; }; }; \
+	else echo "check-bins: no mega-ip in $(MEGAIP_DIR) (set MEGAIP_DIR): ETHML.BIN not checked"; fi
+
 # syntax / semantic check of every program with both compilers
 # ("condition is always true/false" is left out: the feature switches in
 # socket_features.p8 and MAX_RECV are constants on purpose, so the code they
 # turn off folds away)
-check: $(CONFIG) $(M65FEATURES)
+check: $(CONFIG) $(M65FEATURES) check-bins
 	@for pt in main:c64 main:cx16 nk:c64 nk:cx16 nettest:c64 nettest:cx16 ntp:c64 ntp:cx16 \
 			netbench:c64 netbench:cx16 stream:c64 soak:c64 soak:cx16 bigread:c64 ziprobe:cx16 zibaud:cx16 trailread:cx16; do \
 		p=$${pt%:*}; t=$${pt#*:}; \

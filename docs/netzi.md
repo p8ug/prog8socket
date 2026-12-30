@@ -17,7 +17,8 @@ stays as it is, so the two can be compared on the same card.
 
 ## Using it
 
-`make build/NETZI.BIN` builds it (part of `make`).  Copy it to the SD
+`make build/NETZI.BIN` builds it (part of `make`); a build is in
+`bin/NETZI.BIN` ([bin/README.md](../bin/README.md)).  Copy it to the SD
 card's root directory as `NETZI.BIN`.  The Calypso driver's `init()`
 loads `//:net.bin` and, if there is none (no Calypso), `//:netzi.bin`.
 On an X16 with both cards, a `NET.CFG` in the root directory whose

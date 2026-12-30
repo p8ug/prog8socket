@@ -15,8 +15,10 @@ reference (limits, feature switches, results) is in
   instead of the stock bank 4 (see [below](#why-bank-1)), without
   what only BASIC uses ([the ML-only build](#the-ml-only-build)), and
   with three TCP sockets ([several sockets](#several-sockets)).  It
-  needs mega-ip's local `prog8` branch, which lets 64tass's `-D` choose
-  the banks, `ML_ONLY` and the sockets.  It is a binary blob with a jump table; the
+  needs the `prog8` branch of the fork gillham/mega-ip, which lets
+  64tass's `-D` choose the banks, `ML_ONLY` and the sockets.  A build is
+  in `bin/ETHML.BIN` (from commit `9a22d06`, [bin/README.md](../bin/README.md)),
+  so a program can hand it out without mega-ip or 64tass.  It is a binary blob with a jump table; the
   program never links it.
 - **`src/socket_megaip.p8`** loads `ETHML.BIN` in `init()`, and calls it
   through a small stub that maps it in and out.  It refuses any other
