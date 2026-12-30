@@ -105,6 +105,17 @@ $(CONFIG): FORCE | build
 build/%c64.prg: demo/%.p8 $(SRCSC64) | build
 	$(PCC) $(PCCARGSC64) -o $@ $<
 
+# bigread reads into the driver's buffer too (socket_uci_hw.read_socket()):
+# socket_features.p8 with UCI_SMALL_REPLIES off, in build/genbig
+BIGFEATURES = build/genbig/socket_features.p8
+$(BIGFEATURES): src/socket_features.p8 | build
+	@$(MD) build/genbig
+	sed 's/const bool UCI_SMALL_REPLIES = true/const bool UCI_SMALL_REPLIES = false/' src/socket_features.p8 > $@
+	@grep -q 'UCI_SMALL_REPLIES = false' $@ || { echo "$@: no UCI_SMALL_REPLIES to turn off"; rm $@; exit 1; }
+
+build/bigreadc64.prg: demo/bigread.p8 $(SRCSC64) $(BIGFEATURES) | build
+	$(PCC) -srcdirs build/genbig:build/gen:demo:demo/c64:src:src/c64 -asmlist -target c64 -o $@ $<
+
 build/%cx16.prg: demo/%.p8 $(SRCSCX16) | build
 	$(PCC) $(PCCARGSCX16) -o $@ $<
 

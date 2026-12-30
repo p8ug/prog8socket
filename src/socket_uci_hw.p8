@@ -125,8 +125,10 @@ socket_uci_hw {
     const ubyte S_PORT_IN_USE   = 89
 
     ; reply buffers.  The data buffer holds the largest READ plus its 2 byte
-    ; header and a terminating 0 (896 or 1476 bytes).
-    const uword DATA_BUF_SZ     = MAX_READ + 4
+    ; header and a terminating 0 (896 or 1476 bytes), or with
+    ; UCI_SMALL_REPLIES only the short replies (recv() reads straight into
+    ; the caller's buffer, read_socket_into())
+    const uword DATA_BUF_SZ     = if socket_features.UCI_SMALL_REPLIES 256 else MAX_READ + 4
     uword data      = memory("uci_data", DATA_BUF_SZ, 256)
     uword status    = memory("uci_status", STATUS_QUEUE_SZ, 256)
     uword cmdbuf    = memory("uci_cmd", 256, 256)
@@ -479,9 +481,12 @@ _done   tya                     ; return P8ZP_SCRATCH_W1 + Y
         return net_simple(NET_CMD_CLOSE_SOCKET, handle, 3)
     }
 
-    ; READ_SOCKET.  Returns the length header: the number of bytes at data+2,
-    ; or $ffff when nothing came (look at status_code: S_NO_DATA, S_CLOSED...)
+    ; READ_SOCKET of up to length bytes (at most DATA_BUF_SZ - 4) into data.
+    ; Returns the length header: the number of bytes at data+2, or $ffff
+    ; when nothing came (look at status_code: S_NO_DATA, S_CLOSED...)
     sub read_socket(ubyte handle, uword length) -> uword {
+        if length > DATA_BUF_SZ - 4
+            length = DATA_BUF_SZ - 4
         cmdbuf[0] = TARGET_NETWORK
         cmdbuf[1] = NET_CMD_READ_SOCKET
         cmdbuf[2] = handle

@@ -30,6 +30,15 @@ socket_features {
     ; back to 892 by itself (socket.max_read).
     const bool BIG_READS = true
 
+    ; UCI (C64/C128): the driver's reply buffer only 256 bytes, for the
+    ; firmware's short replies (the longest, IDENTIFY's, is 34): recv()
+    ; reads TCP and UDP straight into the caller's buffer, so the buffer
+    ; never holds data.  Off: MAX_RECV + 4 bytes (1476, or 896 without
+    ; BIG_READS), for a program that calls socket_uci_hw.read_socket(),
+    ; which reads into the driver's buffer (demo/bigread.p8); with it on
+    ; that read asks for at most 252 bytes.
+    const bool UCI_SMALL_REPLIES = true
+
     ; UDP (SOCK_DGRAM sockets).  Off: connect() and bind() of a SOCK_DGRAM
     ; socket fail with EOPNOTSUPP, and the UDP code is left out; on the X16
     ; (Calypso) so is the driver's 1491 byte datagram buffer.  For programs

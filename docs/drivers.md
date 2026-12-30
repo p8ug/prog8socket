@@ -111,6 +111,12 @@ cartridge, through the Ultimate Command Interface at `$DF1C`.
   for one read (in two reply blocks); 892 (one block) with
   `socket_features.BIG_READS` off.  A UDP datagram of up to 1472 bytes,
   the largest that needs no IP fragments, arrives whole.
+- `recv()` reads straight into the caller's buffer, so the driver's own
+  reply buffer only holds the firmware's short replies: 256 bytes
+  (`socket_features.UCI_SMALL_REPLIES`; the longest reply in nettest
+  was 34 bytes).  Turned off, it is 1476 bytes (896 without
+  `BIG_READS`), for programs that read into it through
+  `socket_uci_hw.read_socket()`.
 - Firmware that takes no more than one block per read (the Ultimate 64
   Elite's 3.14e refuses a larger one as an invalid argument): the first
   read over 892 bytes that is refused makes the driver ask for 892 from
@@ -1016,7 +1022,8 @@ a switch that is off is left out of the program:
 | Switch | Default | Effect |
 |--------|---------|--------|
 | `TRACK_SOCKETS` | `true` | [Socket tracking](#socket-tracking) (UCI only) |
-| `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only; 892 on firmware that refuses more).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and the driver's reply buffer is 580 bytes smaller |
+| `BIG_READS` | `true` | `recv()` moves up to 1472 bytes instead of 892 (UCI only; 892 on firmware that refuses more).  Off: datagrams over 892 bytes are cut off (`EMSGSIZE`), and with `UCI_SMALL_REPLIES` off the driver's reply buffer is 580 bytes smaller |
+| `UCI_SMALL_REPLIES` | `true` | The UCI driver's reply buffer is 256 bytes, for the firmware's short replies (the longest, IDENTIFY's, is 34): `recv()` reads TCP and UDP straight into the caller's buffer.  Off: 1476 bytes (896 without `BIG_READS`), for a program that calls `socket_uci_hw.read_socket()` with more than 252 bytes, as `demo/bigread.p8` does |
 | `UDP` | `true` | `SOCK_DGRAM` sockets.  Off: `connect()` and `bind()` of one fail with `EOPNOTSUPP` and the UDP code is left out; with the Calypso driver so is its 1491 byte datagram buffer (for programs that use only TCP) |
 | `ZIMODEM_SOCKETS` | `4` | Connections the [ZiModem driver](#zimodem-commander-x16-serial--wifi-card) can have open at once (`MAX_CONNECTIONS`), 1 to 4.  Each has a 512 byte receive ring in main memory: 2 saves 1 KB |
 | `ZIMODEM_BASE` | `0` | The address of the [ZiModem](#zimodem-commander-x16-serial--wifi-card) card's UART, e.g. `$9F80` (IO4).  0: `init()` looks for the modem from `$9F60` up, and each UART without one costs 4.6 seconds.  A program that sets `socket_uart.base` itself overrides it |
